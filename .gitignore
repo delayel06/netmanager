@@ -1,0 +1,33 @@
+# Runtime data, database, local CA keys, tokens, and exported reports (NEVER commit)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.pem
+*.crt
+*.key
+*.p12
+*.pfx
+session.token
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# IDE & OS clutter
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

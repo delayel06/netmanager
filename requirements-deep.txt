@@ -1,0 +1,2 @@
+# Opt-in Deep Inspection dependency (Phase 2)
+mitmproxy>=11.0.0
