@@ -42,9 +42,9 @@ from netmanager.classifier.categories import (
 )
 from netmanager.classifier.sensitive_detector import SensitiveDetector
 
-# WinDivert 2.2 event constants
-_EVENT_FLOW_ESTABLISHED = 2
-_EVENT_FLOW_DELETED = 3
+# WinDivert 2.2 WINDIVERT_EVENT constants (windivert.h)
+_EVENT_FLOW_ESTABLISHED = 1
+_EVENT_FLOW_DELETED = 2
 
 
 def _is_windows_admin() -> bool:
@@ -106,13 +106,16 @@ class PassiveCaptureEngine:
         self._wd_handles: list[Any] = []
         self._handle_lock = threading.Lock()
 
-        # 5-tuple (proto_num, local_port, remote_ip, remote_port) -> (pid, last_seen_mono)
+        # 4-tuple (proto_num, local_port, remote_ip, remote_port) -> (pid, last_seen_mono)
         self._flow_lock = threading.Lock()
         self._flow_pids: dict[tuple[int, int, str, int], tuple[int, float]] = {}
-        # 5-tuple -> SNI / HTTP Host observed on this connection
+        # (proto_num, local_port) -> (pid, last_seen_mono) — crucial for unconnected UDP/QUIC sockets (e.g. Brave HTTP/3)
+        self._port_pids: dict[tuple[int, int], tuple[int, float]] = {}
+        # 4-tuple -> SNI / HTTP Host observed on this connection
         self._conn_domains: dict[tuple[int, int, str, int], tuple[str, float]] = {}
         # Track already-counted flows to increment conn_count once per connection
         self._counted_conns: dict[tuple[int, int, str, int], float] = {}
+        self._last_ondemand_seed: float = 0.0
 
         # Status telemetry (local UI only)
         self.active_mode: str = "stopped"
@@ -168,14 +171,18 @@ class PassiveCaptureEngine:
 
     def lookup_pid_for_local_port(self, local_port: int, proto_num: int = 6) -> ProcessInfo:
         """Helper used by Phase 2 mitmdump addon to resolve local client port -> ProcessInfo."""
-        # 1. Check live WinDivert flow cache first
+        # 1. Check live WinDivert/psutil port cache first
         with self._flow_lock:
+            entry = self._port_pids.get((proto_num, local_port))
+            if entry and entry[0] > 0:
+                return self.process_resolver.resolve(entry[0])
             for (pnum, lport, _rip, _rport), (pid, _ts) in self._flow_pids.items():
                 if pnum == proto_num and lport == local_port and pid > 0:
                     return self.process_resolver.resolve(pid)
-        # 2. Fall back to psutil socket table
+        # 2. Fall back to live psutil socket table
         try:
-            for conn in psutil.net_connections(kind="tcp"):
+            kind = "tcp" if proto_num == 6 else "udp"
+            for conn in psutil.net_connections(kind=kind):
                 if conn.laddr and conn.laddr.port == local_port and conn.pid:
                     return self.process_resolver.resolve(conn.pid)
         except Exception:
@@ -200,7 +207,7 @@ class PassiveCaptureEngine:
 
             sniff_flags = Flag.SNIFF | Flag.RECV_ONLY
             flow_handle = pydivert.WinDivert(
-                "outbound and (tcp or udp)",
+                "tcp or udp",
                 layer=Layer.FLOW,
                 flags=sniff_flags,
             )
@@ -266,21 +273,23 @@ class PassiveCaptureEngine:
             if not is_external_ip(remote_ip):
                 continue
 
-            key = (proto_num, int(flow.LocalPort), remote_ip, int(flow.RemotePort))
+            local_port = int(flow.LocalPort)
+            remote_port = int(flow.RemotePort)
+            key = (proto_num, local_port, remote_ip, remote_port)
             pid = int(flow.ProcessId)
             now = time.monotonic()
 
-            if pkt.event == _EVENT_FLOW_ESTABLISHED:
-                self.flows_seen += 1
+            if pid > 0 and pkt.event in (_EVENT_FLOW_ESTABLISHED, _EVENT_FLOW_DELETED):
+                if pkt.event == _EVENT_FLOW_ESTABLISHED:
+                    self.flows_seen += 1
                 with self._flow_lock:
                     if len(self._flow_pids) > 16384:
                         self._prune_flow_maps_locked(now)
+                    # Record on BOTH ESTABLISHED and DELETED (keep during grace period so
+                    # trailing FIN/ACK/RST/QUIC packets never fall back to 'unknown').
                     self._flow_pids[key] = (pid, now)
-            elif pkt.event == _EVENT_FLOW_DELETED:
-                with self._flow_lock:
-                    self._flow_pids.pop(key, None)
-                    self._conn_domains.pop(key, None)
-                    self._counted_conns.pop(key, None)
+                    if local_port > 0:
+                        self._port_pids[(proto_num, local_port)] = (pid, now)
 
     def _windivert_network_loop(self, handle: Any) -> None:
         last_psutil_refresh = time.monotonic()
@@ -326,8 +335,8 @@ class PassiveCaptureEngine:
 
             local_port = src_port if pkt.is_outbound else dst_port
             remote_port = dst_port if pkt.is_outbound else src_port
-            # Skip DNS queries themselves from cluttering app domain rollups unless desired
-            if remote_port == 53 and is_udp:
+            # Skip raw DNS queries (UDP and TCP port 53) from cluttering app domain rollups
+            if remote_port == 53:
                 continue
 
             key = (proto_num, local_port, remote_ip, remote_port)
@@ -439,20 +448,33 @@ class PassiveCaptureEngine:
             )
 
     def _resolve_flow_pid(self, key: tuple[int, int, str, int]) -> int | None:
+        pnum, lport, _rip, _rport = key
         with self._flow_lock:
             entry = self._flow_pids.get(key)
-            if entry:
+            if entry and entry[0] > 0:
                 return entry[0]
-            # Fallback match by (proto, local_port)
-            pnum, lport, _rip, _rport = key
-            for (kp, kl, _kr, _krp), (pid, _ts) in self._flow_pids.items():
-                if kp == pnum and kl == lport:
-                    return pid
+            port_entry = self._port_pids.get((pnum, lport))
+            if port_entry and port_entry[0] > 0:
+                return port_entry[0]
+
+        # On cache miss (e.g., Layer.NETWORK beat Layer.FLOW by <1ms or pre-existing UDP/QUIC socket),
+        # do a rate-limited on-demand psutil table refresh so Brave/QUIC sockets resolve immediately.
+        now = time.monotonic()
+        if (now - self._last_ondemand_seed) >= 0.25:
+            self._last_ondemand_seed = now
+            self._seed_psutil_connections()
+            with self._flow_lock:
+                entry = self._flow_pids.get(key)
+                if entry and entry[0] > 0:
+                    return entry[0]
+                port_entry = self._port_pids.get((pnum, lport))
+                if port_entry and port_entry[0] > 0:
+                    return port_entry[0]
         return None
 
     def _prune_flow_maps_locked(self, now: float) -> None:
-        cutoff = now - 600.0
-        for d in (self._flow_pids, self._conn_domains):
+        cutoff = now - 300.0
+        for d in (self._flow_pids, self._port_pids, self._conn_domains):
             stale = [k for k, (_, ts) in d.items() if ts < cutoff]
             for k in stale:
                 d.pop(k, None)
@@ -468,13 +490,20 @@ class PassiveCaptureEngine:
             return
         with self._flow_lock:
             for c in conns:
-                if not c.laddr or not c.raddr or not c.pid:
+                if not c.laddr or not c.pid:
                     continue
-                if not is_external_ip(c.raddr.ip):
+                pid = int(c.pid)
+                if pid <= 0:
                     continue
                 proto_num = 6 if c.type == socket.SOCK_STREAM else 17
-                key = (proto_num, int(c.laddr.port), c.raddr.ip, int(c.raddr.port))
-                self._flow_pids.setdefault(key, (int(c.pid), now))
+                lport = int(c.laddr.port)
+                if lport > 0:
+                    # Index (proto, local_port) -> pid EVEN when c.raddr is empty!
+                    # Windows UDP/QUIC sockets (Brave HTTP/3, Spotify, etc.) have empty raddr.
+                    self._port_pids[(proto_num, lport)] = (pid, now)
+                if c.raddr and is_external_ip(c.raddr.ip):
+                    key = (proto_num, lport, c.raddr.ip, int(c.raddr.port))
+                    self._flow_pids[key] = (pid, now)
 
     # --- Non-Admin Degraded Fallback (psutil polling) ---
 
