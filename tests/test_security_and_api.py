@@ -159,6 +159,17 @@ def test_end_to_end_ingest_dashboard_reports_and_ollama_guard(tmp_path: Path):
         assert "discord.exe" in md_data["content"]
         assert Path(md_data["saved_path"]).exists()
 
+        # Preview endpoint exposes only aggregated context (no raw secrets)
+        r_prev = client.get("/api/ai/preview?hours=24", headers=headers)
+        assert r_prev.status_code == 200
+        prev_ctx = r_prev.json()["context"]
+        assert prev_ctx["totals"]["active_apps"] == 1
+        assert prev_ctx["apps"][0]["exe_name"] == "discord.exe"
+
+        # Local AI discovery blocks non-loopback URLs
+        r_ai_bad = client.get("/api/ai/models?url=https://api.openai.com", headers=headers)
+        assert r_ai_bad.status_code == 400
+
         # Ollama is OFF by default -> 403
         r_ol_off = client.post("/api/reports/ollama-briefing", headers=headers, json={"hours": 24})
         assert r_ol_off.status_code == 403
@@ -200,7 +211,12 @@ def test_frontend_has_zero_external_cdn_links():
     import re
 
     url_re = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
-    allowed = {"http://www.w3.org/2000/svg", "http://127.0.0.1:11434"}
+    allowed = {
+        "http://www.w3.org/2000/svg",
+        "http://127.0.0.1:11434",
+        "http://127.0.0.1:1234",
+        "http://127.0.0.1:8080",
+    }
     static_root = Path(__file__).resolve().parent.parent / "netmanager" / "static"
     for f in static_root.rglob("*"):
         if f.is_file():

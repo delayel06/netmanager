@@ -26,30 +26,21 @@ Instead of forcing you to read raw packets or scroll through noisy HTTP streams,
 
 ---
 
-## Quick Start
+## Quick Start (One-Click Launchers)
 
-### 1. Setup (Core Passive Mode)
-```powershell
-.\scripts\setup.ps1
-```
-To also install the optional **Phase 2 Deep Inspection** dependency (`mitmproxy`):
-```powershell
-.\scripts\setup.ps1 -WithDeep
-```
+- **Start NetManager:** Double-click **`Launch_NetManager.bat`** in the project root.
+  - Automatically requests Administrator elevation (single Windows UAC prompt) for full WinDivert Passive Mode, creates `.venv` automatically on first run if needed, starts strictly on `127.0.0.1:8765`, and opens your authenticated browser tab (the session token is immediately stripped from the URL bar).
+- **Stop Cleanly:** Double-click **`Stop_NetManager.bat`** (stops NetManager & `mitmdump`, restores Windows proxy settings, removes session token).
+- **Full Cleanup / Teardown:** Double-click **`Teardown_NetManager.bat`** (stops everything, restores proxy, removes optional local Root CA, unloads WinDivert).
 
-### 2. Start NetManager
-For full **WinDivert 2.2 Passive Mode** (exact PID attribution via `Layer.FLOW`, passive DNS, TLS ClientHello SNI, plaintext HTTP classification, and byte totals), open **PowerShell as Administrator** and run:
+### PowerShell Commands (Optional)
 ```powershell
-.\scripts\start.ps1
-```
-- Your browser will open `http://127.0.0.1:8765/#token=...` (the UI immediately reads the token into memory and strips it from the URL bar).
-- If started without Administrator privileges, NetManager automatically drops into clearly badged **Degraded Mode** (`psutil` socket polling + local Windows DNS cache).
-- **Gaming / Anti-cheat note:** WinDivert loads `WinDivert64.sys` while running. Run `.\scripts\stop.ps1` before launching kernel anti-cheat games.
-
-### 3. Stop Cleanly
-```powershell
+.\scripts\setup.ps1              # Core passive mode
+.\scripts\setup.ps1 -WithDeep    # Include optional Phase 2 mitmproxy
+.\scripts\start.ps1              # Run from elevated PowerShell
 .\scripts\stop.ps1
 ```
+- **Gaming / Anti-cheat note:** WinDivert loads `WinDivert64.sys` while running. Double-click `Stop_NetManager.bat` before launching kernel anti-cheat games.
 
 ---
 
@@ -72,13 +63,16 @@ If you want to inspect encrypted HTTPS JSON schemas, form field names, and sensi
 
 ---
 
-## Daily Reports & Optional Local Ollama Briefing
+## Daily Reports & Optional Local AI Briefing
 
-- **Deterministic Reports (No AI Required):** Click **Daily Report** in the top bar to preview or export a plain-English **Markdown (`.md`)** or **JSON (`.json`)** digest (saved locally to `data\reports\`).
-- **Optional Local Ollama Briefing (Off by Default):**
-  1. Enable it under **Controls & Hygiene → Enable Optional Local Ollama Briefing**.
-  2. Ensure Ollama is running strictly on loopback (`http://127.0.0.1:11434`) with your chosen local model pulled (e.g., `llama3.2`).
-  3. Non-loopback URLs are rejected in code. Only aggregated rollups, domain counts, categories, observed JSON key names, and sensitive-tag counts are sent to Ollama.
+- **Deterministic Reports (No AI Required):** Click **Export Report** in the top bar to preview or download a plain-English **Markdown (`.md`)** or **JSON (`.json`)** digest (saved locally to `data\reports\`).
+- **Optional Local AI Briefing (Off by Default):**
+  1. Go to **Protection & AI → Local AI Briefing**, click **Detect local models**, and pick any installed model from **Ollama (`127.0.0.1:11434`)**, **LM Studio (`127.0.0.1:1234`)**, or **`llama-server` (`127.0.0.1:8080`)**.
+  2. To register a local `.gguf` model file into Ollama:
+     ```powershell
+     .\scripts\import_gguf_to_ollama.ps1 -GgufPath "C:\path\to\model.gguf" -ModelName "qwen3.5-9b"
+     ```
+  3. Non-loopback URLs are rejected in code. Click **See data sent to AI** on the Summary page to verify that only aggregated counts, categories, and field names are sent locally.
 
 ---
 

@@ -15,7 +15,11 @@ from netmanager.reporting.digest import (
     render_markdown_report,
     save_report_file,
 )
-from netmanager.reporting.ollama_briefing import generate_local_ollama_briefing
+from netmanager.reporting.ollama_briefing import (
+    build_safe_llm_context,
+    discover_local_ai_models,
+    generate_local_ollama_briefing,
+)
 
 router = APIRouter(prefix="/api", tags=["controls"])
 
@@ -66,6 +70,8 @@ class OllamaBriefingRequest(BaseModel):
     hours: int = Field(default=24, ge=1, le=2160)
     since: int | None = None
     until: int | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=120)
+    url: str | None = None
 
 
 class IngestObservationItem(BaseModel):
@@ -262,6 +268,35 @@ def export_report(body: ReportExportRequest, request: Request) -> dict[str, Any]
     }
 
 
+@router.get("/ai/models")
+def get_local_ai_models(
+    request: Request,
+    url: str | None = Query(default=None),
+) -> dict[str, Any]:
+    state = request.app.state.ctx
+    settings = state.store.get_settings()
+    target_url = url or str(settings.get("ollama_url", "http://127.0.0.1:11434"))
+    try:
+        safe_url = validate_loopback_url(target_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return discover_local_ai_models(safe_url)
+
+
+@router.get("/ai/preview")
+def get_local_ai_preview(
+    request: Request,
+    hours: int = Query(default=24, ge=1, le=2160),
+    since: int | None = Query(default=None),
+    until: int | None = Query(default=None),
+) -> dict[str, Any]:
+    state = request.app.state.ctx
+    state.rollup_worker.flush_now()
+    start, end = _window(hours, since, until)
+    digest = build_digest_payload(state.store, start, end)
+    return {"context": build_safe_llm_context(digest)}
+
+
 @router.post("/reports/ollama-briefing")
 def run_ollama_briefing(body: OllamaBriefingRequest, request: Request) -> dict[str, Any]:
     state = request.app.state.ctx
@@ -269,15 +304,21 @@ def run_ollama_briefing(body: OllamaBriefingRequest, request: Request) -> dict[s
     if not settings.get("ollama_enabled", False):
         raise HTTPException(
             status_code=403,
-            detail="Local Ollama briefing is off by default. Enable it in Settings & Hygiene first.",
+            detail="Local AI briefing is off by default. Enable it in Protection & AI first.",
         )
+    target_url = body.url or str(settings.get("ollama_url", "http://127.0.0.1:11434"))
+    try:
+        safe_url = validate_loopback_url(target_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    target_model = body.model or str(settings.get("ollama_model", "llama3.2"))
     state.rollup_worker.flush_now()
     start, end = _window(body.hours, body.since, body.until)
     digest = build_digest_payload(state.store, start, end)
     result = generate_local_ollama_briefing(
         digest,
-        ollama_url=str(settings.get("ollama_url", "http://127.0.0.1:11434")),
-        model=str(settings.get("ollama_model", "llama3.2")),
+        ollama_url=safe_url,
+        model=target_model,
     )
     if not result["ok"]:
         raise HTTPException(status_code=502, detail=result["error"])

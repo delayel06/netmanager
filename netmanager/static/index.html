@@ -3,333 +3,413 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>NetManager — Local Outbound Traffic Intelligence</title>
+  <title>NetManager — Local Outbound Traffic Summary</title>
   <link rel="stylesheet" href="/static/css/app.css" />
 </head>
 <body>
-  <div id="auth-gate" class="auth-gate hidden" role="dialog" aria-modal="true">
-    <div class="auth-card">
-      <div class="brand-row">
-        <span class="brand-mark">NM</span>
+  <!-- Session Lock Dialog -->
+  <div id="auth-gate" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-heading">
+    <div class="dialog-card dialog-narrow">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">NM</span>
         <div>
-          <h1>NetManager</h1>
-          <p class="muted">127.0.0.1 Loopback Session Lock</p>
+          <h1 id="auth-heading" class="dialog-title">Unlock this NetManager session</h1>
+          <p class="meta">Local only · 127.0.0.1</p>
         </div>
       </div>
-      <p class="auth-copy">
-        API endpoints are protected by a per-session random bearer token to block cross-tab snooping and DNS rebinding.
-        Launch via <code>.\scripts\start.ps1</code> to authenticate automatically, or paste the current token from
+      <p class="prose-muted">
+        Each session uses a fresh random token so websites in other browser tabs cannot read your traffic logs.
+        Double-click <code>Launch_NetManager.bat</code> to sign in automatically, or paste the current token from
         <code>data\runtime\session.token</code>.
       </p>
-      <form id="auth-form" class="auth-form">
-        <input id="token-input" type="password" placeholder="Paste session bearer token" autocomplete="off" required />
-        <button type="submit" class="btn btn-primary">Unlock Session</button>
+      <form id="auth-form" class="inline-form">
+        <input id="token-input" type="password" class="input" placeholder="Paste session token" autocomplete="off" required />
+        <button type="submit" class="btn btn-primary">Unlock</button>
       </form>
-      <p id="auth-error" class="error-text hidden"></p>
+      <p id="auth-error" class="inline-error hidden"></p>
     </div>
   </div>
 
   <div id="app-shell" class="app-shell">
+    <!-- Left Navigation Rail -->
     <aside class="sidebar">
-      <div class="sidebar-header">
-        <div class="brand-row">
-          <span class="brand-mark">NM</span>
-          <div>
-            <div class="brand-title">NetManager</div>
-            <div class="brand-sub">100% Local · Offline</div>
-          </div>
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">NM</span>
+        <div>
+          <div class="brand-name">NetManager</div>
+          <div class="meta">Private · Offline</div>
         </div>
       </div>
 
-      <nav class="nav-list" aria-label="Dashboard sections">
+      <nav class="nav-list" aria-label="Main views">
         <button class="nav-item active" data-view="overview">
-          <span class="nav-label">Executive Overview</span>
-          <span id="nav-alert-badge" class="badge badge-warn hidden">0</span>
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M5 6.5h6M5 9.5h4"/></svg>
+            <span>Summary</span>
+          </span>
+          <span id="nav-alert-badge" class="count-pill count-warn hidden">0</span>
         </button>
         <button class="nav-item" data-view="apps">
-          <span class="nav-label">By Application</span>
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg>
+            <span>Apps</span>
+          </span>
           <span id="nav-apps-count" class="nav-count">0</span>
         </button>
         <button class="nav-item" data-view="domains">
-          <span class="nav-label">By Domain</span>
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.75"/><path d="M2.5 8h11M8 2.25c1.6 1.6 2.25 3.6 2.25 5.75S9.6 12.15 8 13.75C6.4 12.15 5.75 10.15 5.75 8S6.4 3.85 8 2.25Z"/></svg>
+            <span>Domains</span>
+          </span>
           <span id="nav-domains-count" class="nav-count">0</span>
         </button>
         <button class="nav-item" data-view="hygiene">
-          <span class="nav-label">Controls &amp; Hygiene</span>
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2 13 4.2v3.7c0 3-2.1 5.2-5 6.1-2.9-.9-5-3.1-5-6.1V4.2L8 2Z"/></svg>
+            <span>Protection &amp; AI</span>
+          </span>
         </button>
       </nav>
 
-      <div class="sidebar-status">
-        <div class="status-row">
-          <span class="status-label">Listener</span>
-          <span id="status-bind" class="mono-pill">127.0.0.1</span>
+      <div class="sidebar-footer">
+        <div class="sidebar-meta-row">
+          <span class="meta">Address</span>
+          <span id="status-bind" class="mono meta-val">127.0.0.1</span>
         </div>
-        <div class="status-row">
-          <span class="status-label">Capture</span>
-          <span id="status-capture" class="status-pill">Checking…</span>
+        <div class="sidebar-meta-row">
+          <span class="meta">Capture</span>
+          <span id="status-capture" class="meta-val">Checking…</span>
         </div>
-        <div class="status-row">
-          <span class="status-label">Deep Mode</span>
-          <span id="status-deep" class="status-pill">Off (Passive)</span>
+        <div class="sidebar-meta-row">
+          <span class="meta">Deep Scan</span>
+          <span id="status-deep" class="meta-val">Off (Safe)</span>
         </div>
-        <p id="status-note" class="status-note muted"></p>
+        <p id="status-note" class="sidebar-note"></p>
       </div>
     </aside>
 
-    <main class="main-content">
-      <header class="topbar">
-        <div class="topbar-left">
-          <h1 id="view-title">Executive Overview</h1>
-          <span id="last-updated" class="muted small"></span>
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Signature Detail: Quiet Live Protection Status Strip -->
+      <div class="protection-strip" role="status">
+        <div class="protection-strip-items">
+          <span class="strip-item"><span class="dot dot-good"></span> Local-only on <span id="strip-bind" class="mono">127.0.0.1</span></span>
+          <span class="strip-sep" aria-hidden="true">·</span>
+          <span id="strip-mode" class="strip-item">Checking capture mode…</span>
+          <span class="strip-sep" aria-hidden="true">·</span>
+          <span id="strip-ai" class="strip-item">Local AI: Off</span>
         </div>
-        <div class="topbar-actions">
-          <div class="window-selector" role="group" aria-label="Time window">
+        <span id="last-updated" class="meta tabular"></span>
+      </div>
+
+      <header class="page-header">
+        <div>
+          <h1 id="view-title" class="page-title">Summary</h1>
+          <p id="view-subtitle" class="page-subtitle">What left your PC, where it went, and whether anything looks unusual.</p>
+        </div>
+        <div class="header-actions">
+          <div class="segmented" role="group" aria-label="Time range">
             <button class="seg-btn" data-hours="6">6h</button>
             <button class="seg-btn active" data-hours="24">24h</button>
             <button class="seg-btn" data-hours="168">7d</button>
             <button class="seg-btn" data-hours="720">30d</button>
           </div>
-          <button id="btn-refresh" class="btn btn-ghost">Refresh</button>
-          <button id="btn-open-report" class="btn btn-primary">Daily Report</button>
+          <button id="btn-refresh" class="btn btn-secondary">Refresh</button>
+          <button id="btn-open-report" class="btn btn-primary">Export Report</button>
         </div>
       </header>
 
       <div id="toast" class="toast hidden" role="status"></div>
 
-      <!-- VIEW 1: EXECUTIVE OVERVIEW -->
+      <!-- VIEW 1: SUMMARY -->
       <section id="view-overview" class="view active">
-        <div class="digest-banner">
-          <div class="digest-banner-header">
-            <span class="eyebrow">Plain-English Digest</span>
-            <button id="btn-ollama-briefing" class="btn btn-sm btn-ghost hidden">Run Local Ollama Briefing</button>
-          </div>
-          <p id="digest-headline" class="digest-headline">Loading local traffic intelligence…</p>
-          <div id="ollama-output" class="ollama-box hidden"></div>
-        </div>
-
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">Outbound Volume</div>
-            <div id="kpi-bytes-out" class="kpi-value">0 B</div>
-            <div id="kpi-bytes-in" class="kpi-sub">0 B inbound</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Active Apps</div>
-            <div id="kpi-apps" class="kpi-value">0</div>
-            <div id="kpi-conns" class="kpi-sub">0 connections</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Unique Domains</div>
-            <div id="kpi-domains" class="kpi-value">0</div>
-            <div id="kpi-mode-split" class="kpi-sub">Passive mode</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Idle Background Out</div>
-            <div id="kpi-idle" class="kpi-value">0 B</div>
-            <div class="kpi-sub">Sent while away</div>
-          </div>
-          <div class="kpi-card kpi-alert">
-            <div class="kpi-label">Attention Needed</div>
-            <div id="kpi-alerts" class="kpi-value">0</div>
-            <div class="kpi-sub">Open items</div>
+        <!-- Plain-English Summary + 4-Metric Ledger Strip -->
+        <div class="section-card">
+          <p id="digest-headline" class="summary-sentence">Loading local traffic summary…</p>
+          <div class="ledger-strip">
+            <div class="ledger-cell">
+              <div class="ledger-label">Data sent out</div>
+              <div id="kpi-bytes-out" class="ledger-value tabular">0 B</div>
+              <div id="kpi-bytes-in" class="meta tabular">0 B received</div>
+            </div>
+            <div class="ledger-cell">
+              <div class="ledger-label">Apps online</div>
+              <div id="kpi-apps" class="ledger-value tabular">0</div>
+              <div id="kpi-conns" class="meta tabular">0 connections</div>
+            </div>
+            <div class="ledger-cell">
+              <div class="ledger-label">Unique domains</div>
+              <div id="kpi-domains" class="ledger-value tabular">0</div>
+              <div id="kpi-mode-split" class="meta">Passive mode</div>
+            </div>
+            <div class="ledger-cell">
+              <div class="ledger-label">Sent while away</div>
+              <div id="kpi-idle" class="ledger-value tabular">0 B</div>
+              <div id="kpi-alerts" class="meta tabular">0 items need review</div>
+            </div>
           </div>
         </div>
 
-        <div class="grid-two">
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Top Apps by Outbound Data</h2>
-              <span class="muted small">Click an app to inspect domains &amp; keys</span>
-            </div>
-            <div id="chart-top-volume" class="chart-box"></div>
-          </div>
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Top Apps by Unique Domains</h2>
-              <span class="muted small">Breadth of external reach</span>
-            </div>
-            <div id="chart-top-domains" class="chart-box"></div>
-          </div>
-        </div>
-
-        <div class="grid-two">
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Outbound Activity Timeline</h2>
-              <span class="muted small">15-minute rollups (amber = idle)</span>
-            </div>
-            <div id="chart-timeline" class="chart-box"></div>
-          </div>
-          <div class="panel">
-            <div class="panel-header">
-              <h2>Data Categories &amp; Sensitive Signals</h2>
-              <span class="muted small">Classified in-memory; values masked</span>
-            </div>
-            <div id="categories-panel" class="tag-section"></div>
-            <div class="divider"></div>
-            <div id="sensitive-panel" class="tag-section"></div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header">
+        <!-- Question 4: Needs Your Attention -->
+        <div class="section-card">
+          <div class="section-head">
             <div>
-              <h2>Attention Needed</h2>
-              <span class="muted small">First-seen apps/domains, idle traffic, upload spikes, and sensitive-data tags</span>
+              <h2 class="section-title">Needs your attention</h2>
+              <p class="meta">New apps, first-time destinations, background uploads while away, volume spikes, or sensitive fields.</p>
             </div>
-            <button id="btn-ack-all" class="btn btn-sm btn-ghost">Dismiss All</button>
+            <button id="btn-ack-all" class="btn btn-sm btn-secondary">Dismiss all</button>
           </div>
-          <div id="alerts-feed" class="alerts-feed"></div>
+          <div id="alerts-feed" class="hairline-list"></div>
+        </div>
+
+        <!-- Questions 1, 2 & 3: Asymmetric Split (Top Apps + Data Types & Activity) -->
+        <div class="asymmetric-grid">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h2 class="section-title">Top applications</h2>
+                <p class="meta">Click any app to see every domain it contacted and what it sent.</p>
+              </div>
+              <div class="segmented" role="group" aria-label="Sort top apps">
+                <button class="seg-btn active" data-app-metric="volume">By data sent</button>
+                <button class="seg-btn" data-app-metric="domains">By domains</button>
+              </div>
+            </div>
+            <div id="chart-top-apps" class="bars-list"></div>
+          </div>
+
+          <div class="section-card stack-column">
+            <div>
+              <h2 class="section-title">What types of data went out</h2>
+              <p class="meta">Classified in memory. Values are never stored.</p>
+              <div id="categories-panel" class="chip-group"></div>
+              <div id="sensitive-panel" class="chip-group chip-group-spaced"></div>
+            </div>
+            <div class="rule"></div>
+            <div>
+              <div class="section-head compact-head">
+                <h3 class="sub-title">Activity over time</h3>
+                <span class="meta">Amber = sent while away</span>
+              </div>
+              <div id="chart-timeline" class="timeline-box"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Dedicated Local AI Briefing Section -->
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Local AI Briefing <span id="ai-pill-state" class="tag-pill">Optional · Off</span></h2>
+              <p class="meta">Ask a local model on your PC (Ollama, LM Studio, or llama-server) to explain this summary in plain English. Only counts and field names are shared—never raw traffic.</p>
+            </div>
+            <div class="inline-actions">
+              <select id="overview-ai-model" class="select hidden" aria-label="Local AI model"></select>
+              <button id="btn-ai-preview" class="btn btn-sm btn-secondary">See data sent to AI</button>
+              <button id="btn-ollama-briefing" class="btn btn-sm btn-primary">Write AI Briefing</button>
+            </div>
+          </div>
+          <div id="ai-preview-box" class="code-preview hidden"></div>
+          <div id="ollama-output" class="ai-output hidden"></div>
         </div>
       </section>
 
-      <!-- VIEW 2: APP-CENTRIC BREAKDOWN -->
+      <!-- VIEW 2: APPS -->
       <section id="view-apps" class="view">
-        <div class="split-layout">
-          <div class="panel list-panel">
-            <div class="panel-header">
-              <h2>Applications</h2>
-              <input id="apps-search" type="search" class="search-input" placeholder="Filter by app or path…" />
+        <div class="master-detail">
+          <div class="section-card list-pane">
+            <div class="section-head">
+              <h2 class="section-title">Applications</h2>
+              <input id="apps-search" type="search" class="input input-search" placeholder="Search apps…" />
             </div>
-            <div id="apps-list" class="entity-list"></div>
+            <div id="apps-list" class="hairline-list scrollable-list"></div>
           </div>
-          <div class="panel detail-panel">
-            <div id="app-detail-content" class="detail-empty">
-              Select an application to inspect every domain contacted, data categories, and observed JSON/form field names.
+          <div class="section-card detail-pane">
+            <div id="app-detail-content" class="empty-state">
+              Choose an application on the left to see every domain it contacted, connection count, data type, and observed JSON field names.
             </div>
           </div>
         </div>
       </section>
 
-      <!-- VIEW 3: DOMAIN-CENTRIC BREAKDOWN -->
+      <!-- VIEW 3: DOMAINS -->
       <section id="view-domains" class="view">
-        <div class="split-layout">
-          <div class="panel list-panel">
-            <div class="panel-header">
-              <h2>Domains &amp; Endpoints</h2>
-              <input id="domains-search" type="search" class="search-input" placeholder="Filter domains…" />
+        <div class="master-detail">
+          <div class="section-card list-pane">
+            <div class="section-head">
+              <h2 class="section-title">Domains</h2>
+              <input id="domains-search" type="search" class="input input-search" placeholder="Search domains…" />
             </div>
-            <div id="domains-list" class="entity-list"></div>
+            <div id="domains-list" class="hairline-list scrollable-list"></div>
           </div>
-          <div class="panel detail-panel">
-            <div id="domain-detail-content" class="detail-empty">
-              Select a domain to see every local application contacting it and whether traffic was encrypted-only or deep-inspected.
+          <div class="section-card detail-pane">
+            <div id="domain-detail-content" class="empty-state">
+              Choose a domain on the left to see every local app talking to it and whether its traffic was encrypted-only or deep-scanned.
             </div>
           </div>
         </div>
       </section>
 
-      <!-- VIEW 4: CONTROLS & HYGIENE -->
+      <!-- VIEW 4: PROTECTION & AI -->
       <section id="view-hygiene" class="view">
-        <div class="grid-two">
-          <div class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>Deep Inspection Mode (Opt-In)</h2>
-                <span class="muted small">Headless mitmdump strictly on 127.0.0.1:8899</span>
-              </div>
-              <button id="btn-deep-toggle" class="btn btn-primary">Enable Deep Mode</button>
+        <!-- Honest Security & MITM Explainer -->
+        <div class="section-card">
+          <h2 class="section-title">How NetManager protects your privacy</h2>
+          <div class="explainer-grid">
+            <div class="explainer-col">
+              <h3 class="sub-title">Passive Mode (Default — Safe for daily use)</h3>
+              <p class="prose-muted">
+                Reads a copy of connection headers only. It does <strong>not</strong> install certificates, does <strong>not</strong> change your Windows proxy, and cannot weaken HTTPS or break apps. Use this 95% of the time.
+              </p>
             </div>
-            <div id="deep-status-details" class="kv-list"></div>
-            <div class="callout">
-              <strong>Local Root CA Lifecycle:</strong> NetManager never silently alters Windows trust stores.
-              To inspect HTTPS payloads, run <code>.\scripts\install_ca.ps1</code> explicitly; remove anytime with
-              <code>.\scripts\uninstall_ca.ps1</code>.
-            </div>
-            <label class="field-label" for="bypass-textarea">Certificate-Pinning Bypass List (one regex per line)</label>
-            <textarea id="bypass-textarea" class="code-textarea" rows="8"></textarea>
-            <div class="action-row">
-              <button id="btn-save-bypass" class="btn btn-ghost">Save Bypass List</button>
+            <div class="explainer-col">
+              <h3 class="sub-title">Deep Scan / MITM (Opt-in — Only when auditing)</h3>
+              <p class="prose-muted">
+                Uses a unique certificate stored only on this PC (<code>data\ca\</code>, locked to your Windows user). It decrypts HTTPS in RAM solely to classify payloads and record JSON key names, then discards bodies immediately. Turn it off when done—your Windows proxy restores automatically, and <code>Teardown_NetManager.bat</code> removes the certificate completely.
+              </p>
             </div>
           </div>
+        </div>
 
-          <div class="panel">
-            <div class="panel-header">
+        <div class="two-col-grid">
+          <!-- Local AI Setup Card -->
+          <div class="section-card">
+            <div class="section-head">
               <div>
-                <h2>Hygiene, Retention &amp; Local Ollama</h2>
-                <span class="muted small">All settings stored locally in SQLite</span>
+                <h2 class="section-title">Local AI Briefing (Ollama / LM Studio / llama-server)</h2>
+                <p class="meta">100% loopback (127.0.0.1 only). Cloud URLs are blocked in code.</p>
               </div>
+              <button id="btn-detect-ai" class="btn btn-sm btn-secondary">Detect local models</button>
             </div>
-            <form id="settings-form" class="settings-form">
-              <div class="form-row">
-                <label for="set-retention">Retention Window (days)</label>
-                <input id="set-retention" type="number" min="1" max="365" />
+
+            <div class="preset-row">
+              <span class="meta">Quick presets:</span>
+              <button type="button" class="btn btn-xs btn-secondary" data-ai-preset="http://127.0.0.1:11434">Ollama (11434)</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-ai-preset="http://127.0.0.1:1234">LM Studio (1234)</button>
+              <button type="button" class="btn btn-xs btn-secondary" data-ai-preset="http://127.0.0.1:8080">llama-server (8080)</button>
+            </div>
+
+            <div id="ai-discovery-status" class="status-callout">Click "Detect local models" to scan your local AI runner.</div>
+
+            <form id="settings-form" class="form-stack">
+              <label class="checkbox-field">
+                <input id="set-ollama-enabled" type="checkbox" />
+                <span>Enable Local AI Briefing</span>
+              </label>
+
+              <div class="field-row">
+                <label for="set-ollama-url">Local server URL</label>
+                <input id="set-ollama-url" type="text" class="input" placeholder="http://127.0.0.1:11434" />
               </div>
-              <div class="form-row">
-                <label for="set-idle">Idle Detection Threshold (seconds)</label>
-                <input id="set-idle" type="number" min="30" max="3600" />
+
+              <div class="field-row">
+                <label for="set-ollama-model-select">Detected model</label>
+                <select id="set-ollama-model-select" class="select"></select>
               </div>
-              <div class="form-row">
-                <label for="set-spike-mult">Upload Spike Multiplier (vs 7-day avg)</label>
-                <input id="set-spike-mult" type="number" step="0.5" min="1.5" max="20" />
+
+              <div class="field-row">
+                <label for="set-ollama-model">Or model name</label>
+                <input id="set-ollama-model" type="text" class="input mono" placeholder="qwen3.5-4b-uncensored:latest" />
               </div>
-              <div class="form-row">
-                <label for="set-spike-mb">Upload Spike Minimum Floor (MB / 15m)</label>
-                <input id="set-spike-mb" type="number" min="1" max="1024" />
-              </div>
-              <div class="divider"></div>
-              <div class="form-row checkbox-row">
-                <label for="set-ollama-enabled">
-                  <input id="set-ollama-enabled" type="checkbox" />
-                  Enable Optional Local Ollama Briefing (off by default)
-                </label>
-              </div>
-              <p class="muted small">
-                Sends only aggregated rollups &amp; extracted JSON key names to strictly local Ollama (127.0.0.1).
+
+              <p class="meta">
+                Have a <code>.gguf</code> file like <code>Huihui-Qwen3.5-9B</code> or <code>Qwen3.6-35B-A3B</code>? Register it in Ollama with:
+                <code>.\scripts\import_gguf_to_ollama.ps1 -GgufPath "path\to\model.gguf" -ModelName "qwen3.5-9b"</code>
               </p>
-              <div class="form-row">
-                <label for="set-ollama-url">Local Ollama Endpoint (loopback only)</label>
-                <input id="set-ollama-url" type="text" placeholder="http://127.0.0.1:11434" />
+
+              <div class="rule"></div>
+              <h3 class="sub-title">Alerts &amp; data retention</h3>
+
+              <div class="field-row">
+                <label for="set-retention">Keep history for (days)</label>
+                <input id="set-retention" type="number" class="input input-num" min="1" max="365" />
               </div>
-              <div class="form-row">
-                <label for="set-ollama-model">Local Model Name</label>
-                <input id="set-ollama-model" type="text" placeholder="llama3.2" />
+              <div class="field-row">
+                <label for="set-idle">Consider PC "away" after (seconds)</label>
+                <input id="set-idle" type="number" class="input input-num" min="30" max="3600" />
               </div>
-              <div class="action-row">
-                <button type="submit" class="btn btn-primary">Save Settings</button>
+              <div class="field-row">
+                <label for="set-spike-mult">Flag upload spike above (× 7-day avg)</label>
+                <input id="set-spike-mult" type="number" class="input input-num" step="0.5" min="1.5" max="20" />
+              </div>
+              <div class="field-row">
+                <label for="set-spike-mb">Minimum upload spike size (MB / 15m)</label>
+                <input id="set-spike-mb" type="number" class="input input-num" min="1" max="1024" />
+              </div>
+
+              <div class="form-footer">
+                <button type="submit" class="btn btn-primary">Save settings</button>
               </div>
             </form>
+          </div>
 
-            <div class="divider"></div>
-            <div class="danger-zone">
-              <div>
-                <strong>Purge All Local Data</strong>
-                <p class="muted small">Permanently wipes all rollups, apps, domains, baselines, and alerts from SQLite.</p>
+          <!-- Deep Inspection & Purge Card -->
+          <div class="section-card stack-column">
+            <div>
+              <div class="section-head">
+                <div>
+                  <h2 class="section-title">Deep Scan Mode (Opt-In)</h2>
+                  <p class="meta">Local proxy strictly on 127.0.0.1:8899.</p>
+                </div>
+                <button id="btn-deep-toggle" class="btn btn-primary">Enable Deep Scan</button>
               </div>
-              <button id="btn-purge" class="btn btn-danger">Purge All Data</button>
+
+              <div id="deep-status-details" class="kv-table"></div>
+
+              <p class="meta">
+                To inspect HTTPS payloads, run <code>.\scripts\install_ca.ps1</code> once. Remove anytime with
+                <code>.\scripts\uninstall_ca.ps1</code> or <code>Teardown_NetManager.bat</code>.
+              </p>
+
+              <label class="field-label" for="bypass-textarea">Skipped hosts (protects banking, Windows Update &amp; cert-pinned apps)</label>
+              <textarea id="bypass-textarea" class="textarea mono" rows="6"></textarea>
+              <div class="form-footer">
+                <button id="btn-save-bypass" class="btn btn-secondary">Save skipped hosts</button>
+              </div>
+            </div>
+
+            <div class="rule"></div>
+
+            <div class="danger-row">
+              <div>
+                <h3 class="sub-title">Delete all local history</h3>
+                <p class="meta">Permanently wipes all recorded apps, domains, alerts, and baselines from SQLite.</p>
+              </div>
+              <button id="btn-purge" class="btn btn-danger">Purge all data</button>
             </div>
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-header">
+        <!-- Trusted App-Domain Pairs -->
+        <div class="section-card">
+          <div class="section-head">
             <div>
-              <h2>Known / Expected App-Domain Allowlist</h2>
-              <span class="muted small">Trusted pairs fade out of routine alerts while still flagging upload spikes &amp; sensitive leaks</span>
+              <h2 class="section-title">Known / Expected pairs</h2>
+              <p class="meta">Trusted pairs stay quiet in routine alerts while still warning you about upload spikes or sensitive-data leaks.</p>
             </div>
           </div>
-          <div id="trusted-list" class="trusted-list"></div>
+          <div id="trusted-list" class="hairline-list"></div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- REPORT MODAL -->
-  <div id="report-modal" class="modal hidden" role="dialog" aria-modal="true">
-    <div class="modal-card">
-      <div class="modal-header">
+  <!-- Report Export Dialog -->
+  <div id="report-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="report-heading">
+    <div class="dialog-card dialog-wide">
+      <div class="section-head">
         <div>
-          <h2>Plain-English Traffic Report</h2>
-          <span class="muted small">Deterministic local summary — exportable to Markdown or JSON</span>
+          <h2 id="report-heading" class="section-title">Export plain-English report</h2>
+          <p class="meta">Deterministic summary generated locally—no AI required.</p>
         </div>
-        <button id="btn-close-report" class="btn btn-sm btn-ghost">Close</button>
+        <button id="btn-close-report" class="btn btn-sm btn-secondary">Close</button>
       </div>
-      <div class="modal-actions">
-        <button id="btn-export-md" class="btn btn-primary">Export Markdown (.md)</button>
-        <button id="btn-export-json" class="btn btn-ghost">Export JSON (.json)</button>
-        <span id="report-saved-path" class="muted small mono"></span>
+      <div class="inline-actions">
+        <button id="btn-export-md" class="btn btn-primary">Download Markdown (.md)</button>
+        <button id="btn-export-json" class="btn btn-secondary">Download JSON (.json)</button>
+        <span id="report-saved-path" class="meta mono"></span>
       </div>
-      <pre id="report-preview" class="report-preview"></pre>
+      <pre id="report-preview" class="code-preview report-scroll"></pre>
     </div>
   </div>
 
