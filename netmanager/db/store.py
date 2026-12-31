@@ -1026,8 +1026,498 @@ class RollupStore:
             self._conn.execute("DELETE FROM app_domain_baselines")
             self._conn.execute("DELETE FROM domains")
             self._conn.execute("DELETE FROM apps")
+            self._conn.execute("DELETE FROM settings WHERE key = 'active_checkpoint'")
             self._conn.commit()
             self._conn.execute("VACUUM")
+
+    # --- Point-in-Time Checkpoint ("Watch From Now") ---
+
+    def create_checkpoint(self) -> dict[str, Any]:
+        """Snapshot exact current cumulative counters so future queries show ONLY activity after now."""
+        now = int(time.time())
+        with self._lock:
+            pair_rows = self._conn.execute(
+                """
+                SELECT app_id, domain_id,
+                       COALESCE(SUM(bytes_out), 0) AS bytes_out,
+                       COALESCE(SUM(bytes_in), 0) AS bytes_in,
+                       COALESCE(SUM(conn_count), 0) AS conn_count,
+                       COALESCE(SUM(idle_bytes_out), 0) AS idle_bytes_out
+                FROM traffic_rollups
+                GROUP BY app_id, domain_id
+                """
+            ).fetchall()
+            bucket_rows = self._conn.execute(
+                """
+                SELECT bucket_start, app_id,
+                       COALESCE(SUM(bytes_out), 0) AS bytes_out,
+                       COALESCE(SUM(bytes_in), 0) AS bytes_in,
+                       COALESCE(SUM(idle_bytes_out), 0) AS idle_bytes_out,
+                       COALESCE(SUM(conn_count), 0) AS conn_count
+                FROM traffic_rollups
+                WHERE bucket_start >= ?
+                GROUP BY bucket_start, app_id
+                """,
+                ((now // 900) * 900,),
+            ).fetchall()
+
+            snapshot = {
+                "marked_at": now,
+                "pairs": {
+                    f"{int(r['app_id'])}:{int(r['domain_id'])}": {
+                        "bytes_out": int(r["bytes_out"]),
+                        "bytes_in": int(r["bytes_in"]),
+                        "conn_count": int(r["conn_count"]),
+                        "idle_bytes_out": int(r["idle_bytes_out"]),
+                    }
+                    for r in pair_rows
+                },
+                "buckets": {
+                    f"{int(r['bucket_start'])}:{int(r['app_id'])}": {
+                        "bytes_out": int(r["bytes_out"]),
+                        "bytes_in": int(r["bytes_in"]),
+                        "idle_bytes_out": int(r["idle_bytes_out"]),
+                        "conn_count": int(r["conn_count"]),
+                    }
+                    for r in bucket_rows
+                },
+            }
+            self._conn.execute(
+                """
+                INSERT INTO settings(key, value_json, updated_at)
+                VALUES ('active_checkpoint', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
+                """,
+                (json.dumps(snapshot), now),
+            )
+            self._conn.commit()
+        return {"marked_at": now}
+
+    def get_checkpoint(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value_json FROM settings WHERE key='active_checkpoint'"
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            data = json.loads(row["value_json"])
+            if isinstance(data, dict) and "marked_at" in data:
+                return data
+        except json.JSONDecodeError:
+            pass
+        return None
+
+    def clear_checkpoint(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM settings WHERE key='active_checkpoint'")
+            self._conn.commit()
+
+    def _compute_checkpoint_deltas(
+        self, snapshot: dict[str, Any], scope: str = "apps"
+    ) -> list[dict[str, Any]]:
+        """Return per-(app, domain) rows with strictly positive activity since checkpoint."""
+        marked_at = int(snapshot["marked_at"])
+        base_pairs: dict[str, dict[str, int]] = snapshot.get("pairs") or {}
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT
+                    a.id AS app_id, a.exe_name, a.exe_path, a.parent_exe_name,
+                    a.first_seen_at, a.last_seen_at, a.is_trusted_app,
+                    d.id AS domain_id, d.domain, d.etld_plus_one, d.is_ip_literal,
+                    d.first_seen_at AS domain_first_seen_at, d.last_seen_at AS domain_last_seen_at,
+                    COALESCE(b.trust_status, 'unreviewed') AS trust_status,
+                    COALESCE(b.notes, '') AS notes,
+                    COALESCE(SUM(r.bytes_out), 0) AS bytes_out,
+                    COALESCE(SUM(r.bytes_in), 0) AS bytes_in,
+                    COALESCE(SUM(r.conn_count), 0) AS conn_count,
+                    COALESCE(SUM(r.idle_bytes_out), 0) AS idle_bytes_out
+                FROM traffic_rollups r
+                JOIN apps a ON a.id = r.app_id
+                JOIN domains d ON d.id = r.domain_id
+                LEFT JOIN app_domain_baselines b
+                    ON b.app_id = r.app_id AND b.domain_id = r.domain_id
+                WHERE {scope_sql}
+                GROUP BY a.id, d.id
+                """,
+                scope_params,
+            ).fetchall()
+
+            # Pull categories/tags/keys from buckets at or after the checkpoint's bucket
+            bucket_floor = (marked_at // 900) * 900
+            meta_rows = self._conn.execute(
+                f"""
+                SELECT r.app_id, r.domain_id, r.dest_port, r.protocol, r.inspection_mode,
+                       r.categories_json, r.schema_keys_json, r.sensitive_tags_json, r.sample_endpoints_json
+                FROM traffic_rollups r
+                JOIN apps a ON a.id = r.app_id
+                WHERE r.bucket_start >= ? AND {scope_sql}
+                """,
+                (bucket_floor, *scope_params),
+            ).fetchall()
+
+        meta_map: dict[tuple[int, int], dict[str, Any]] = {}
+        for m in meta_rows:
+            k = (int(m["app_id"]), int(m["domain_id"]))
+            entry = meta_map.setdefault(
+                k,
+                {
+                    "ports": set(),
+                    "protocols": set(),
+                    "inspection_modes": set(),
+                    "categories": {},
+                    "schema_keys": set(),
+                    "sensitive_tags": {},
+                    "sample_endpoints": set(),
+                },
+            )
+            entry["ports"].add(int(m["dest_port"]))
+            entry["protocols"].add(m["protocol"])
+            entry["inspection_modes"].add(m["inspection_mode"])
+            for ck, cv in json.loads(m["categories_json"] or "{}").items():
+                entry["categories"][ck] = entry["categories"].get(ck, 0) + int(cv)
+            for sk, sv in json.loads(m["sensitive_tags_json"] or "{}").items():
+                entry["sensitive_tags"][sk] = entry["sensitive_tags"].get(sk, 0) + int(sv)
+            for key in json.loads(m["schema_keys_json"] or "[]"):
+                entry["schema_keys"].add(key)
+            for ep in json.loads(m["sample_endpoints_json"] or "[]"):
+                entry["sample_endpoints"].add(ep)
+
+        active: list[dict[str, Any]] = []
+        for r in rows:
+            aid = int(r["app_id"])
+            did = int(r["domain_id"])
+            base = base_pairs.get(f"{aid}:{did}", {})
+            d_out = max(0, int(r["bytes_out"]) - int(base.get("bytes_out", 0)))
+            d_in = max(0, int(r["bytes_in"]) - int(base.get("bytes_in", 0)))
+            d_conns = max(0, int(r["conn_count"]) - int(base.get("conn_count", 0)))
+            d_idle = max(0, int(r["idle_bytes_out"]) - int(base.get("idle_bytes_out", 0)))
+            # Keep ONLY pairs that actually sent data or opened a new connection after checkpoint
+            if d_out == 0 and d_conns == 0:
+                continue
+            meta = meta_map.get((aid, did), {})
+            active.append(
+                {
+                    "app_id": aid,
+                    "exe_name": r["exe_name"],
+                    "exe_path": r["exe_path"],
+                    "parent_exe_name": r["parent_exe_name"],
+                    "first_seen_at": int(r["first_seen_at"]),
+                    "last_seen_at": int(r["last_seen_at"]),
+                    "is_trusted_app": int(r["is_trusted_app"]),
+                    "domain_id": did,
+                    "domain": r["domain"],
+                    "etld_plus_one": r["etld_plus_one"],
+                    "is_ip_literal": bool(r["is_ip_literal"]),
+                    "domain_first_seen_at": int(r["domain_first_seen_at"]),
+                    "domain_last_seen_at": int(r["domain_last_seen_at"]),
+                    "trust_status": r["trust_status"],
+                    "notes": r["notes"],
+                    "bytes_out": d_out,
+                    "bytes_in": d_in,
+                    "conn_count": d_conns,
+                    "idle_bytes_out": d_idle,
+                    "ports": sorted(meta.get("ports", set())),
+                    "protocols": sorted(meta.get("protocols", set())),
+                    "inspection_modes": sorted(meta.get("inspection_modes", set())),
+                    "categories": dict(meta.get("categories", {})),
+                    "schema_keys": sorted(meta.get("schema_keys", set()))[:150],
+                    "sensitive_tags": dict(meta.get("sensitive_tags", {})),
+                    "sample_endpoints": sorted(meta.get("sample_endpoints", set()))[:30],
+                }
+            )
+        return active
+
+    def get_overview_since_checkpoint(
+        self, snapshot: dict[str, Any], scope: str = "apps"
+    ) -> dict[str, Any]:
+        marked_at = int(snapshot["marked_at"])
+        now = int(time.time())
+        deltas = self._compute_checkpoint_deltas(snapshot, scope=scope)
+
+        by_app: dict[int, dict[str, Any]] = {}
+        unique_doms: set[int] = set()
+        categories: dict[str, int] = {}
+        sensitive_tags: dict[str, int] = {}
+        total_out = 0
+        total_in = 0
+        total_conns = 0
+        total_idle = 0
+        deep_buckets = 0
+        passive_buckets = 0
+
+        for d in deltas:
+            total_out += d["bytes_out"]
+            total_in += d["bytes_in"]
+            total_conns += d["conn_count"]
+            total_idle += d["idle_bytes_out"]
+            unique_doms.add(d["domain_id"])
+            if "deep" in d["inspection_modes"]:
+                deep_buckets += 1
+            else:
+                passive_buckets += 1
+            for k, v in d["categories"].items():
+                categories[k] = categories.get(k, 0) + int(v)
+            for k, v in d["sensitive_tags"].items():
+                sensitive_tags[k] = sensitive_tags.get(k, 0) + int(v)
+
+            a = by_app.setdefault(
+                d["app_id"],
+                {
+                    "id": d["app_id"],
+                    "exe_name": d["exe_name"],
+                    "exe_path": d["exe_path"],
+                    "bytes_out": 0,
+                    "bytes_in": 0,
+                    "conn_count": 0,
+                    "unique_domains": 0,
+                    "deep_buckets": 0,
+                },
+            )
+            a["bytes_out"] += d["bytes_out"]
+            a["bytes_in"] += d["bytes_in"]
+            a["conn_count"] += d["conn_count"]
+            a["unique_domains"] += 1
+            if "deep" in d["inspection_modes"]:
+                a["deep_buckets"] += 1
+
+        apps_vals = list(by_app.values())
+        top_vol = sorted(apps_vals, key=lambda x: x["bytes_out"], reverse=True)[:10]
+        top_dom = sorted(
+            apps_vals, key=lambda x: (x["unique_domains"], x["bytes_out"]), reverse=True
+        )[:10]
+
+        # Timeline deltas from checkpoint bucket onward
+        bucket_floor = (marked_at // 900) * 900
+        base_buckets: dict[str, dict[str, int]] = snapshot.get("buckets") or {}
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
+        with self._lock:
+            b_rows = self._conn.execute(
+                f"""
+                SELECT r.bucket_start, r.app_id,
+                       COALESCE(SUM(r.bytes_out), 0) AS bytes_out,
+                       COALESCE(SUM(r.bytes_in), 0) AS bytes_in,
+                       COALESCE(SUM(r.idle_bytes_out), 0) AS idle_bytes_out,
+                       COALESCE(SUM(r.conn_count), 0) AS conn_count
+                FROM traffic_rollups r
+                JOIN apps a ON a.id = r.app_id
+                WHERE r.bucket_start >= ? AND {scope_sql}
+                GROUP BY r.bucket_start, r.app_id
+                ORDER BY r.bucket_start ASC
+                """,
+                (bucket_floor, *scope_params),
+            ).fetchall()
+
+            alerts = [
+                a
+                for a in self.list_alerts(include_acknowledged=False, limit=30, scope=scope)
+                if int(a["created_at"]) >= marked_at
+            ]
+
+        tl_by_bucket: dict[int, dict[str, int]] = {}
+        for br in b_rows:
+            bs = int(br["bucket_start"])
+            aid = int(br["app_id"])
+            base = base_buckets.get(f"{bs}:{aid}", {})
+            bo = max(0, int(br["bytes_out"]) - int(base.get("bytes_out", 0)))
+            bi = max(0, int(br["bytes_in"]) - int(base.get("bytes_in", 0)))
+            io = max(0, int(br["idle_bytes_out"]) - int(base.get("idle_bytes_out", 0)))
+            cc = max(0, int(br["conn_count"]) - int(base.get("conn_count", 0)))
+            if bo == 0 and cc == 0:
+                continue
+            slot = tl_by_bucket.setdefault(
+                bs,
+                {"bucket_start": bs, "bytes_out": 0, "bytes_in": 0, "idle_bytes_out": 0, "conn_count": 0},
+            )
+            slot["bytes_out"] += bo
+            slot["bytes_in"] += bi
+            slot["idle_bytes_out"] += io
+            slot["conn_count"] += cc
+
+        timeline = [tl_by_bucket[k] for k in sorted(tl_by_bucket.keys())]
+
+        return {
+            "window": {"since": marked_at, "until": now},
+            "scope": scope,
+            "checkpoint": {"marked_at": marked_at},
+            "totals": {
+                "bytes_out": total_out,
+                "bytes_in": total_in,
+                "conn_count": total_conns,
+                "idle_bytes_out": total_idle,
+                "active_apps": len(by_app),
+                "unique_domains": len(unique_doms),
+                "unacknowledged_alerts": len(alerts),
+                "deep_buckets": deep_buckets,
+                "passive_buckets": passive_buckets,
+            },
+            "top_apps_by_volume": top_vol,
+            "top_apps_by_domains": top_dom,
+            "categories": dict(sorted(categories.items(), key=lambda kv: kv[1], reverse=True)),
+            "sensitive_tags": dict(
+                sorted(sensitive_tags.items(), key=lambda kv: kv[1], reverse=True)
+            ),
+            "timeline": timeline,
+            "alerts": alerts,
+        }
+
+    def list_apps_since_checkpoint(
+        self, snapshot: dict[str, Any], search: str = "", scope: str = "apps"
+    ) -> list[dict[str, Any]]:
+        deltas = self._compute_checkpoint_deltas(snapshot, scope=scope)
+        needle = search.strip().lower()
+        by_app: dict[int, dict[str, Any]] = {}
+        for d in deltas:
+            if needle and needle not in d["exe_name"].lower() and needle not in d["exe_path"].lower():
+                continue
+            entry = by_app.setdefault(
+                d["app_id"],
+                {
+                    "id": d["app_id"],
+                    "exe_name": d["exe_name"],
+                    "exe_path": d["exe_path"],
+                    "parent_exe_name": d["parent_exe_name"],
+                    "first_seen_at": d["first_seen_at"],
+                    "last_seen_at": d["last_seen_at"],
+                    "is_trusted_app": d["is_trusted_app"],
+                    "bytes_out": 0,
+                    "bytes_in": 0,
+                    "conn_count": 0,
+                    "idle_bytes_out": 0,
+                    "unique_domains": 0,
+                    "categories": {},
+                    "sensitive_tags": {},
+                    "inspection_modes": set(),
+                },
+            )
+            entry["bytes_out"] += d["bytes_out"]
+            entry["bytes_in"] += d["bytes_in"]
+            entry["conn_count"] += d["conn_count"]
+            entry["idle_bytes_out"] += d["idle_bytes_out"]
+            entry["unique_domains"] += 1
+            for k, v in d["categories"].items():
+                entry["categories"][k] = entry["categories"].get(k, 0) + int(v)
+            for k, v in d["sensitive_tags"].items():
+                entry["sensitive_tags"][k] = entry["sensitive_tags"].get(k, 0) + int(v)
+            for m in d["inspection_modes"]:
+                entry["inspection_modes"].add(m)
+
+        out = []
+        for entry in by_app.values():
+            entry["inspection_modes"] = sorted(entry["inspection_modes"])
+            out.append(entry)
+        out.sort(key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True)
+        return out
+
+    def get_app_detail_since_checkpoint(
+        self, app_id: int, snapshot: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            app = self._conn.execute("SELECT * FROM apps WHERE id=?", (app_id,)).fetchone()
+            if not app:
+                return None
+        deltas = [
+            d
+            for d in self._compute_checkpoint_deltas(snapshot, scope="all")
+            if d["app_id"] == app_id
+        ]
+        deltas.sort(key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True)
+        all_cats: dict[str, int] = {}
+        all_sens: dict[str, int] = {}
+        for d in deltas:
+            for k, v in d["categories"].items():
+                all_cats[k] = all_cats.get(k, 0) + int(v)
+            for k, v in d["sensitive_tags"].items():
+                all_sens[k] = all_sens.get(k, 0) + int(v)
+        return {
+            "app": dict(app),
+            "summary": {
+                "bytes_out": sum(d["bytes_out"] for d in deltas),
+                "bytes_in": sum(d["bytes_in"] for d in deltas),
+                "conn_count": sum(d["conn_count"] for d in deltas),
+                "unique_domains": len(deltas),
+                "categories": all_cats,
+                "sensitive_tags": all_sens,
+            },
+            "domains": deltas,
+            "alerts": [],
+        }
+
+    def list_domains_since_checkpoint(
+        self, snapshot: dict[str, Any], search: str = "", scope: str = "apps"
+    ) -> list[dict[str, Any]]:
+        deltas = self._compute_checkpoint_deltas(snapshot, scope=scope)
+        needle = search.strip().lower()
+        by_dom: dict[int, dict[str, Any]] = {}
+        for d in deltas:
+            if needle and needle not in d["domain"].lower():
+                continue
+            entry = by_dom.setdefault(
+                d["domain_id"],
+                {
+                    "id": d["domain_id"],
+                    "domain": d["domain"],
+                    "etld_plus_one": d["etld_plus_one"],
+                    "is_ip_literal": d["is_ip_literal"],
+                    "first_seen_at": d["domain_first_seen_at"],
+                    "last_seen_at": d["domain_last_seen_at"],
+                    "bytes_out": 0,
+                    "bytes_in": 0,
+                    "conn_count": 0,
+                    "app_count": 0,
+                    "categories": {},
+                    "sensitive_tags": {},
+                    "inspection_modes": set(),
+                },
+            )
+            entry["bytes_out"] += d["bytes_out"]
+            entry["bytes_in"] += d["bytes_in"]
+            entry["conn_count"] += d["conn_count"]
+            entry["app_count"] += 1
+            for k, v in d["categories"].items():
+                entry["categories"][k] = entry["categories"].get(k, 0) + int(v)
+            for k, v in d["sensitive_tags"].items():
+                entry["sensitive_tags"][k] = entry["sensitive_tags"].get(k, 0) + int(v)
+            for m in d["inspection_modes"]:
+                entry["inspection_modes"].add(m)
+
+        out = []
+        for entry in by_dom.values():
+            entry["inspection_modes"] = sorted(entry["inspection_modes"])
+            out.append(entry)
+        out.sort(key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True)
+        return out
+
+    def get_domain_detail_since_checkpoint(
+        self, domain_id: int, snapshot: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            dom = self._conn.execute("SELECT * FROM domains WHERE id=?", (domain_id,)).fetchone()
+            if not dom:
+                return None
+        deltas = [
+            d
+            for d in self._compute_checkpoint_deltas(snapshot, scope="all")
+            if d["domain_id"] == domain_id
+        ]
+        deltas.sort(key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True)
+        modes: set[str] = set()
+        for d in deltas:
+            modes.update(d["inspection_modes"])
+        return {
+            "domain": dict(dom),
+            "summary": {
+                "bytes_out": sum(d["bytes_out"] for d in deltas),
+                "bytes_in": sum(d["bytes_in"] for d in deltas),
+                "conn_count": sum(d["conn_count"] for d in deltas),
+                "app_count": len(deltas),
+                "inspection_modes": sorted(modes),
+            },
+            "apps": deltas,
+        }
 
     def _aggregate_tags_by_group(
         self, col: str, ids: list[int], since: int, until: int, scope: str = "all"

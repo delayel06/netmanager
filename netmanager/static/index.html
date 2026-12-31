@@ -121,10 +121,23 @@
             <button class="seg-btn" data-hours="168">7d</button>
             <button class="seg-btn" data-hours="720">30d</button>
           </div>
+          <button id="btn-watch-now" class="btn btn-secondary" title="Only show apps that send data after this exact moment">Watch from now</button>
           <button id="btn-refresh" class="btn btn-secondary">Refresh</button>
           <button id="btn-open-report" class="btn btn-primary">Export Report</button>
         </div>
       </header>
+
+      <div id="checkpoint-bar" class="checkpoint-bar hidden" role="status">
+        <div class="strip-item">
+          <span class="dot dot-info" aria-hidden="true"></span>
+          <span id="checkpoint-label">Watching activity since —</span>
+          <span class="meta">Only apps sending data after this moment appear · auto-refreshing every 3s</span>
+        </div>
+        <div class="inline-actions">
+          <button id="btn-checkpoint-reset" class="btn btn-xs btn-secondary">Mark new time</button>
+          <button id="btn-checkpoint-exit" class="btn btn-xs btn-secondary">Exit watch</button>
+        </div>
+      </div>
 
       <div id="toast" class="toast hidden" role="status"></div>
 

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from netmanager.aggregator.anomaly_engine import format_bytes
 from netmanager.reporting.digest import build_digest_payload
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
@@ -30,11 +32,16 @@ def _resolve_window(hours: int, since: int | None, until: int | None) -> tuple[i
 def get_status(request: Request) -> dict[str, Any]:
     state = request.app.state.ctx
     settings = state.store.get_settings()
+    cp = state.store.get_checkpoint()
     return {
         "bind": f"{state.config.host}:{state.config.port}",
         "capture": state.capture.status(),
         "deep_inspection": state.mitm.status(),
         "settings": settings,
+        "checkpoint": {
+            "active": cp is not None,
+            "marked_at": int(cp["marked_at"]) if cp else None,
+        },
     }
 
 
@@ -45,9 +52,28 @@ def get_overview(
     since: int | None = Query(default=None),
     until: int | None = Query(default=None),
     scope: ScopeType = Query(default="apps"),
+    checkpoint: bool = Query(default=False),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
+    if checkpoint:
+        snap = state.store.get_checkpoint()
+        if snap is not None:
+            overview = state.store.get_overview_since_checkpoint(snap, scope=scope)
+            t = overview["totals"]
+            marked_str = datetime.fromtimestamp(int(snap["marked_at"])).strftime("%H:%M:%S")
+            if t["active_apps"] == 0:
+                overview["headline"] = (
+                    f"Watching since {marked_str}: no installed apps have sent data yet."
+                )
+            else:
+                overview["headline"] = (
+                    f"Since {marked_str}: {t['active_apps']} app(s) sent "
+                    f"{format_bytes(t['bytes_out'])} to {t['unique_domains']} domain(s) "
+                    f"({format_bytes(t['bytes_in'])} received)."
+                )
+            return overview
+
     start, end = _resolve_window(hours, since, until)
     overview = state.store.get_overview(start, end, scope=scope)
     digest = build_digest_payload(state.store, start, end, scope=scope)
@@ -66,9 +92,19 @@ def list_apps(
     until: int | None = Query(default=None),
     search: str = Query(default=""),
     scope: ScopeType = Query(default="apps"),
+    checkpoint: bool = Query(default=False),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
+    if checkpoint:
+        snap = state.store.get_checkpoint()
+        if snap is not None:
+            return {
+                "window": {"since": int(snap["marked_at"]), "until": int(time.time())},
+                "scope": scope,
+                "checkpoint": {"marked_at": int(snap["marked_at"])},
+                "apps": state.store.list_apps_since_checkpoint(snap, search=search, scope=scope),
+            }
     start, end = _resolve_window(hours, since, until)
     return {
         "window": {"since": start, "until": end},
@@ -84,9 +120,18 @@ def get_app_detail(
     hours: int = Query(default=24, ge=1, le=2160),
     since: int | None = Query(default=None),
     until: int | None = Query(default=None),
+    checkpoint: bool = Query(default=False),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
+    if checkpoint:
+        snap = state.store.get_checkpoint()
+        if snap is not None:
+            detail = state.store.get_app_detail_since_checkpoint(app_id, snap)
+            if not detail:
+                raise HTTPException(status_code=404, detail="Application not found")
+            detail["window"] = {"since": int(snap["marked_at"]), "until": int(time.time())}
+            return detail
     start, end = _resolve_window(hours, since, until)
     detail = state.store.get_app_detail(app_id, start, end)
     if not detail:
@@ -103,9 +148,19 @@ def list_domains(
     until: int | None = Query(default=None),
     search: str = Query(default=""),
     scope: ScopeType = Query(default="apps"),
+    checkpoint: bool = Query(default=False),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
+    if checkpoint:
+        snap = state.store.get_checkpoint()
+        if snap is not None:
+            return {
+                "window": {"since": int(snap["marked_at"]), "until": int(time.time())},
+                "scope": scope,
+                "checkpoint": {"marked_at": int(snap["marked_at"])},
+                "domains": state.store.list_domains_since_checkpoint(snap, search=search, scope=scope),
+            }
     start, end = _resolve_window(hours, since, until)
     return {
         "window": {"since": start, "until": end},
@@ -121,9 +176,18 @@ def get_domain_detail(
     hours: int = Query(default=24, ge=1, le=2160),
     since: int | None = Query(default=None),
     until: int | None = Query(default=None),
+    checkpoint: bool = Query(default=False),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
+    if checkpoint:
+        snap = state.store.get_checkpoint()
+        if snap is not None:
+            detail = state.store.get_domain_detail_since_checkpoint(domain_id, snap)
+            if not detail:
+                raise HTTPException(status_code=404, detail="Domain not found")
+            detail["window"] = {"since": int(snap["marked_at"]), "until": int(time.time())}
+            return detail
     start, end = _resolve_window(hours, since, until)
     detail = state.store.get_domain_detail(domain_id, start, end)
     if not detail:

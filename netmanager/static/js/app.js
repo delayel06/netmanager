@@ -5,6 +5,8 @@ import { formatBytes, renderHorizontalBars, renderTimelineSvg } from "/static/js
 const state = {
   token: "",
   hours: 24,
+  watchMode: false,
+  checkpointMarkedAt: null,
   activeView: "overview",
   appMetric: "volume",
   overviewData: null,
@@ -120,6 +122,51 @@ function fmtTime(epoch) {
   });
 }
 
+function timeQuery() {
+  return state.watchMode ? `hours=${state.hours}&checkpoint=true` : `hours=${state.hours}`;
+}
+
+function updateCheckpointChrome() {
+  const bar = document.getElementById("checkpoint-bar");
+  const btn = document.getElementById("btn-watch-now");
+  const lbl = document.getElementById("checkpoint-label");
+
+  if (state.watchMode && state.checkpointMarkedAt) {
+    const tStr = new Date(state.checkpointMarkedAt * 1000).toLocaleTimeString([], {
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    lbl.textContent = `Watching activity since ${tStr}`;
+    bar.classList.remove("hidden");
+    btn.classList.add("btn-watch-active");
+    btn.textContent = `Watching (${tStr})`;
+    document.querySelectorAll("[data-hours]").forEach((b) => b.classList.remove("active"));
+  } else {
+    bar.classList.add("hidden");
+    btn.classList.remove("btn-watch-active");
+    btn.textContent = "Watch from now";
+    document.querySelectorAll("[data-hours]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.hours) === state.hours);
+    });
+  }
+}
+
+async function markWatchFromNow() {
+  const res = await api("/api/checkpoint/mark", { method: "POST" });
+  state.watchMode = true;
+  state.checkpointMarkedAt = res.marked_at;
+  updateCheckpointChrome();
+  showToast("Now showing only apps that send data from this moment forward");
+  await refreshActiveView();
+}
+
+async function exitWatchMode() {
+  state.watchMode = false;
+  state.checkpointMarkedAt = null;
+  await api("/api/checkpoint/clear", { method: "POST" }).catch(() => {});
+  updateCheckpointChrome();
+  await refreshActiveView();
+}
+
 // --- Navigation ---
 
 function switchView(view) {
@@ -178,6 +225,16 @@ async function loadStatus() {
   if (navBrowsers) {
     navBrowsers.textContent = data.settings?.log_browsers ? "On" : "Off";
   }
+
+  // Restore active checkpoint across browser refreshes
+  if (data.checkpoint && data.checkpoint.active && !state.watchMode && state.checkpointMarkedAt === null) {
+    state.watchMode = true;
+    state.checkpointMarkedAt = data.checkpoint.marked_at;
+  } else if (data.checkpoint && !data.checkpoint.active && state.watchMode) {
+    state.watchMode = false;
+    state.checkpointMarkedAt = null;
+  }
+  updateCheckpointChrome();
 
   updateAiStatusChrome();
 }
@@ -286,7 +343,7 @@ function populateModelSelects(disc) {
 // --- View 1: Summary ---
 
 async function loadOverview() {
-  const data = await api(`/api/overview?hours=${state.hours}`);
+  const data = await api(`/api/overview?${timeQuery()}`);
   state.overviewData = data;
   const t = data.totals;
 
@@ -410,7 +467,7 @@ function renderAlerts(alerts) {
 
 async function loadApps() {
   const search = document.getElementById("apps-search").value || "";
-  const data = await api(`/api/apps?hours=${state.hours}&search=${encodeURIComponent(search)}`);
+  const data = await api(`/api/apps?${timeQuery()}&search=${encodeURIComponent(search)}`);
   state.apps = data.apps || [];
   const list = document.getElementById("apps-list");
   list.innerHTML = "";
@@ -449,7 +506,7 @@ async function selectApp(appId) {
   document.querySelectorAll("#apps-list .list-item").forEach((el, idx) => {
     el.classList.toggle("selected", state.apps[idx] && state.apps[idx].id === appId);
   });
-  const detail = await api(`/api/apps/${appId}?hours=${state.hours}`);
+  const detail = await api(`/api/apps/${appId}?${timeQuery()}`);
   const app = detail.app;
   const s = detail.summary;
   const target = document.getElementById("app-detail-content");
@@ -539,7 +596,7 @@ async function selectApp(appId) {
 
 async function loadDomains() {
   const search = document.getElementById("domains-search").value || "";
-  const data = await api(`/api/domains?hours=${state.hours}&search=${encodeURIComponent(search)}`);
+  const data = await api(`/api/domains?${timeQuery()}&search=${encodeURIComponent(search)}`);
   state.domains = data.domains || [];
   const list = document.getElementById("domains-list");
   list.innerHTML = "";
@@ -572,7 +629,7 @@ async function selectDomain(domainId) {
   document.querySelectorAll("#domains-list .list-item").forEach((el, idx) => {
     el.classList.toggle("selected", state.domains[idx] && state.domains[idx].id === domainId);
   });
-  const detail = await api(`/api/domains/${domainId}?hours=${state.hours}`);
+  const detail = await api(`/api/domains/${domainId}?${timeQuery()}`);
   const dom = detail.domain;
   const s = detail.summary;
   const target = document.getElementById("domain-detail-content");
@@ -633,7 +690,7 @@ async function loadBrowsers() {
   const exes = Array.isArray(cfg.browser_exes) ? cfg.browser_exes : [];
   document.getElementById("browser-exes-input").value = exes.join(", ");
 
-  const data = await api(`/api/apps?hours=${state.hours}&scope=browsers`);
+  const data = await api(`/api/apps?${timeQuery()}&scope=browsers`);
   state.browsers = data.apps || [];
   const list = document.getElementById("browsers-list");
   list.innerHTML = "";
@@ -673,7 +730,7 @@ async function selectBrowser(appId) {
   document.querySelectorAll("#browsers-list .list-item").forEach((el, idx) => {
     el.classList.toggle("selected", state.browsers[idx] && state.browsers[idx].id === appId);
   });
-  const detail = await api(`/api/apps/${appId}?hours=${state.hours}`);
+  const detail = await api(`/api/apps/${appId}?${timeQuery()}`);
   const app = detail.app;
   const s = detail.summary;
   const target = document.getElementById("browser-detail-content");
@@ -873,12 +930,21 @@ function wireEvents() {
   });
 
   document.querySelectorAll("[data-hours]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
       state.hours = Number(btn.dataset.hours);
-      document.querySelectorAll("[data-hours]").forEach((b) => b.classList.toggle("active", b === btn));
+      if (state.watchMode) {
+        state.watchMode = false;
+        state.checkpointMarkedAt = null;
+        await api("/api/checkpoint/clear", { method: "POST" }).catch(() => {});
+      }
+      updateCheckpointChrome();
       refreshActiveView();
     });
   });
+
+  document.getElementById("btn-watch-now").addEventListener("click", markWatchFromNow);
+  document.getElementById("btn-checkpoint-reset").addEventListener("click", markWatchFromNow);
+  document.getElementById("btn-checkpoint-exit").addEventListener("click", exitWatchMode);
 
   document.querySelectorAll("[data-app-metric]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1024,9 +1090,18 @@ if (!state.token) {
   showAuthGate();
 } else {
   refreshActiveView();
+  let tick = 0;
   setInterval(() => {
-    if (document.visibilityState === "visible" && state.activeView === "overview") {
+    if (document.visibilityState !== "visible") return;
+    tick += 1;
+    // Live 3-second refresh while "Watch from now" is active; calm 15-second refresh otherwise
+    if (state.watchMode) {
+      if (state.activeView === "overview") loadOverview().catch(() => {});
+      else if (state.activeView === "apps") loadApps().catch(() => {});
+      else if (state.activeView === "domains") loadDomains().catch(() => {});
+      else if (state.activeView === "browsers") loadBrowsers().catch(() => {});
+    } else if (tick % 5 === 0 && state.activeView === "overview") {
       loadOverview().catch(() => {});
     }
-  }, 15000);
+  }, 3000);
 }

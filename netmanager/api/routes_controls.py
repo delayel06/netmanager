@@ -178,6 +178,22 @@ def purge_browser_data(request: Request) -> dict[str, Any]:
     }
 
 
+@router.post("/checkpoint/mark")
+def mark_checkpoint(request: Request) -> dict[str, Any]:
+    """Mark the current exact second; subsequent checkpoint queries show ONLY new outbound activity."""
+    state = request.app.state.ctx
+    state.rollup_worker.flush_now()
+    cp = state.store.create_checkpoint()
+    return {"ok": True, **cp}
+
+
+@router.post("/checkpoint/clear")
+def clear_checkpoint(request: Request) -> dict[str, Any]:
+    state = request.app.state.ctx
+    state.store.clear_checkpoint()
+    return {"ok": True}
+
+
 @router.post("/purge")
 def purge_all_data(body: PurgeRequest, request: Request) -> dict[str, Any]:
     if not body.confirm:

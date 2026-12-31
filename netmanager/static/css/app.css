@@ -293,6 +293,26 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
   flex-wrap: wrap;
 }
 
+.checkpoint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  margin-block-end: var(--space-5);
+  background: var(--accent-soft);
+  border: 1px solid rgba(79, 143, 247, 0.35);
+  border-radius: var(--radius-inner);
+  font-size: 13px;
+}
+
+.btn-watch-active {
+  background: var(--accent-soft);
+  border-color: rgba(79, 143, 247, 0.5);
+  color: #93c5fd;
+}
+
 /* Controls: Buttons, Inputs, Selects, Segmented */
 .segmented {
   display: inline-flex;
