@@ -10,24 +10,30 @@ const state = {
   overviewData: null,
   selectedAppId: null,
   selectedDomainId: null,
+  selectedBrowserId: null,
   status: null,
   apps: [],
   domains: [],
+  browsers: [],
   aiDiscovery: null,
 };
 
 const VIEW_META = {
   overview: {
     title: "Summary",
-    subtitle: "What left your PC, where it went, and whether anything looks unusual.",
+    subtitle: "Installed apps only — browsers (like Brave) stay separate so your summary stays clean.",
   },
   apps: {
     title: "Apps",
-    subtitle: "Every program that contacted the internet, grouped with its domains and payload types.",
+    subtitle: "Installed programs that contacted the internet (browsers excluded).",
   },
   domains: {
     title: "Domains",
-    subtitle: "Every external site or endpoint contacted, and which local programs reached it.",
+    subtitle: "External endpoints contacted by installed apps (browsers excluded).",
+  },
+  browsers: {
+    title: "Browsers",
+    subtitle: "Separate space for Brave and other web browsers — logging is off by default.",
   },
   hygiene: {
     title: "Protection & AI",
@@ -166,6 +172,11 @@ async function loadStatus() {
   } else {
     deepEl.textContent = "Off (Safe)";
     deepEl.className = "meta-val";
+  }
+
+  const navBrowsers = document.getElementById("nav-browsers-state");
+  if (navBrowsers) {
+    navBrowsers.textContent = data.settings?.log_browsers ? "On" : "Off";
   }
 
   updateAiStatusChrome();
@@ -607,6 +618,92 @@ async function selectDomain(domainId) {
   `;
 }
 
+// --- View 3B: Browsers (Separate Tab, Off by Default) ---
+
+async function loadBrowsers() {
+  const cfg = state.status?.settings || {};
+  const loggingOn = Boolean(cfg.log_browsers);
+  const pill = document.getElementById("browsers-logging-pill");
+  const toggleBtn = document.getElementById("btn-toggle-browsers");
+  pill.textContent = loggingOn ? "Logging ON (isolated here)" : "Not logged (Off)";
+  pill.className = `tag-pill ${loggingOn ? "tag-accent" : ""}`;
+  toggleBtn.textContent = loggingOn ? "Stop logging browsers" : "Enable browser logging";
+  toggleBtn.className = `btn ${loggingOn ? "btn-secondary" : "btn-primary"}`;
+
+  const exes = Array.isArray(cfg.browser_exes) ? cfg.browser_exes : [];
+  document.getElementById("browser-exes-input").value = exes.join(", ");
+
+  const data = await api(`/api/apps?hours=${state.hours}&scope=browsers`);
+  state.browsers = data.apps || [];
+  const list = document.getElementById("browsers-list");
+  list.innerHTML = "";
+  if (!state.browsers.length) {
+    list.innerHTML = `<div class="meta" style="padding:16px 0">${
+      loggingOn
+        ? "No browser activity recorded in this time range yet."
+        : "No browser traffic logged. Brave and other browsers are ignored."
+    }</div>`;
+    document.getElementById("browser-detail-content").className = "empty-state";
+    document.getElementById("browser-detail-content").textContent = loggingOn
+      ? "Browse a page to see isolated browser activity here."
+      : "Browser logging is off. Brave traffic is not being recorded.";
+    return;
+  }
+
+  for (const app of state.browsers) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `list-item ${state.selectedBrowserId === app.id ? "selected" : ""}`;
+    btn.innerHTML = `
+      <div class="list-item-top">
+        <span class="list-item-name">${esc(app.exe_name)}</span>
+        <span class="list-item-metric">${formatBytes(app.bytes_out)}</span>
+      </div>
+      <div class="list-item-sub">
+        <span class="tabular">${app.unique_domains} domain${app.unique_domains === 1 ? "" : "s"} · ${app.conn_count} conn${app.conn_count === 1 ? "" : "s"}</span>
+      </div>
+    `;
+    btn.addEventListener("click", () => selectBrowser(app.id));
+    list.appendChild(btn);
+  }
+}
+
+async function selectBrowser(appId) {
+  state.selectedBrowserId = appId;
+  document.querySelectorAll("#browsers-list .list-item").forEach((el, idx) => {
+    el.classList.toggle("selected", state.browsers[idx] && state.browsers[idx].id === appId);
+  });
+  const detail = await api(`/api/apps/${appId}?hours=${state.hours}`);
+  const app = detail.app;
+  const s = detail.summary;
+  const target = document.getElementById("browser-detail-content");
+  target.className = "";
+
+  const domainRows = (detail.domains || []).slice(0, 60).map((d) => `
+    <div class="detail-section-row">
+      <div class="detail-row-head">
+        <strong class="mono">${esc(d.domain)}</strong>
+        <span class="meta tabular">${formatBytes(d.bytes_out)} sent · ${d.conn_count} conns</span>
+      </div>
+    </div>
+  `).join("");
+
+  target.innerHTML = `
+    <div class="section-head">
+      <div>
+        <h2 class="section-title">${esc(app.exe_name)}</h2>
+        <div class="meta mono">${esc(app.exe_path)}</div>
+      </div>
+      <div style="text-align:end">
+        <div class="ledger-value tabular">${formatBytes(s.bytes_out)}</div>
+        <div class="meta tabular">${s.unique_domains} domains · ${s.conn_count} connections</div>
+      </div>
+    </div>
+    <div class="rule"></div>
+    ${domainRows || `<div class="meta">No domains in this window.</div>`}
+  `;
+}
+
 // --- View 4: Protection & AI ---
 
 async function loadHygiene() {
@@ -747,6 +844,8 @@ async function refreshActiveView() {
       await loadApps();
     } else if (state.activeView === "domains") {
       await loadDomains();
+    } else if (state.activeView === "browsers") {
+      await loadBrowsers();
     } else if (state.activeView === "hygiene") {
       await loadHygiene();
     }
@@ -833,6 +932,30 @@ function wireEvents() {
 
   document.getElementById("apps-search").addEventListener("input", loadApps);
   document.getElementById("domains-search").addEventListener("input", loadDomains);
+
+  document.getElementById("btn-toggle-browsers").addEventListener("click", async () => {
+    const next = !Boolean(state.status?.settings?.log_browsers);
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ log_browsers: next }) });
+    await loadStatus();
+    await loadBrowsers();
+    showToast(next ? "Browser logging enabled (isolated in Browsers tab)" : "Browser logging turned off — Brave will not be logged");
+  });
+
+  document.getElementById("btn-purge-browsers").addEventListener("click", async () => {
+    const res = await api("/api/browsers/purge", { method: "POST" });
+    state.selectedBrowserId = null;
+    showToast(res.message || "Cleared existing browser logs");
+    await loadBrowsers();
+  });
+
+  document.getElementById("btn-save-browser-exes").addEventListener("click", async () => {
+    const raw = document.getElementById("browser-exes-input").value;
+    const list = raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    await api("/api/settings", { method: "POST", body: JSON.stringify({ browser_exes: list }) });
+    await loadStatus();
+    await loadBrowsers();
+    showToast(`Updated browser filter list (${list.length} executables)`);
+  });
 
   document.getElementById("btn-deep-toggle").addEventListener("click", async () => {
     const running = Boolean(state.status?.deep_inspection?.running);

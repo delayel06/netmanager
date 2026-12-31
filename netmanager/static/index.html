@@ -63,6 +63,13 @@
           </span>
           <span id="nav-domains-count" class="nav-count">0</span>
         </button>
+        <button class="nav-item" data-view="browsers">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M2 5.5h12"/></svg>
+            <span>Browsers</span>
+          </span>
+          <span id="nav-browsers-state" class="nav-count">Off</span>
+        </button>
         <button class="nav-item" data-view="hygiene">
           <span class="nav-item-main">
             <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2 13 4.2v3.7c0 3-2.1 5.2-5 6.1-2.9-.9-5-3.1-5-6.1V4.2L8 2Z"/></svg>
@@ -105,7 +112,7 @@
       <header class="page-header">
         <div>
           <h1 id="view-title" class="page-title">Summary</h1>
-          <p id="view-subtitle" class="page-subtitle">What left your PC, where it went, and whether anything looks unusual.</p>
+          <p id="view-subtitle" class="page-subtitle">Installed apps only — browsers (like Brave) stay separate so your summary stays clean.</p>
         </div>
         <div class="header-actions">
           <div class="segmented" role="group" aria-label="Time range">
@@ -245,6 +252,46 @@
           <div class="section-card detail-pane">
             <div id="domain-detail-content" class="empty-state">
               Choose a domain on the left to see every local app talking to it and whether its traffic was encrypted-only or deep-scanned.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3B: BROWSERS (SEPARATE TAB, OFF BY DEFAULT) -->
+      <section id="view-browsers" class="view">
+        <div class="section-card">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Browser traffic <span id="browsers-logging-pill" class="tag-pill">Not logged</span></h2>
+              <p class="meta">
+                Browsers naturally visit hundreds of sites every hour, so they are excluded from Summary, Apps, Domains, Alerts, and Reports.
+                Keep logging off to avoid recording Brave traffic completely, or turn it on temporarily here.
+              </p>
+            </div>
+            <div class="inline-actions">
+              <button id="btn-toggle-browsers" class="btn btn-primary">Enable browser logging</button>
+              <button id="btn-purge-browsers" class="btn btn-secondary">Clear existing browser logs</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <label for="browser-exes-input">Executables treated as browsers (comma-separated)</label>
+            <div class="inline-actions" style="flex:1;justify-content:flex-end">
+              <input id="browser-exes-input" type="text" class="input mono" style="flex:1;max-width:520px" />
+              <button id="btn-save-browser-exes" class="btn btn-sm btn-secondary">Save list</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="master-detail">
+          <div class="section-card list-pane">
+            <div class="section-head">
+              <h2 class="section-title">Logged browsers</h2>
+            </div>
+            <div id="browsers-list" class="hairline-list scrollable-list"></div>
+          </div>
+          <div class="section-card detail-pane">
+            <div id="browser-detail-content" class="empty-state">
+              Browser traffic is currently not being logged. If you had earlier Brave traffic recorded, click "Clear existing browser logs" above to wipe it.
             </div>
           </div>
         </div>

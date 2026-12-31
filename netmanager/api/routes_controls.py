@@ -38,7 +38,9 @@ class SettingsUpdateRequest(BaseModel):
     upload_spike_min_bytes: int | None = Field(default=None, ge=1024, le=1024 * 1024 * 1024)
     ollama_enabled: bool | None = None
     ollama_url: str | None = None
-    ollama_model: str | None = Field(default=None, min_length=1, max_length=80)
+    ollama_model: str | None = Field(default=None, min_length=1, max_length=120)
+    log_browsers: bool | None = None
+    browser_exes: list[str] | None = None
 
 
 class PurgeRequest(BaseModel):
@@ -154,8 +156,26 @@ def update_settings(body: SettingsUpdateRequest, request: Request) -> dict[str, 
             updates["ollama_url"] = validate_loopback_url(updates["ollama_url"])
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-    settings = request.app.state.ctx.store.update_settings(updates)
+    if "browser_exes" in updates:
+        updates["browser_exes"] = sorted(
+            {str(x).strip().lower() for x in updates["browser_exes"] if str(x).strip()}
+        )
+    state = request.app.state.ctx
+    settings = state.store.update_settings(updates)
+    state.rollup_worker.invalidate_filter_cache()
     return {"ok": True, "settings": settings}
+
+
+@router.post("/browsers/purge")
+def purge_browser_data(request: Request) -> dict[str, Any]:
+    state = request.app.state.ctx
+    state.rollup_worker.flush_now()
+    stats = state.store.purge_browser_data()
+    return {
+        "ok": True,
+        **stats,
+        "message": f"Cleared {stats['apps_deleted']} browser app record(s) and {stats['domains_cleaned']} browser-only domain(s).",
+    }
 
 
 @router.post("/purge")

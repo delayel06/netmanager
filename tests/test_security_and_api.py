@@ -207,6 +207,81 @@ def test_end_to_end_ingest_dashboard_reports_and_ollama_guard(tmp_path: Path):
         assert client.get("/api/apps?hours=24", headers=headers).json()["apps"] == []
 
 
+def test_browser_exclusion_separate_tab_and_purge(tmp_path: Path):
+    with _make_client(tmp_path) as client:
+        headers = _auth_headers()
+
+        # 1. By default, log_browsers is False -> brave.exe is ignored completely
+        r_ing1 = client.post(
+            "/api/internal/ingest",
+            headers=headers,
+            json={
+                "observations": [
+                    {
+                        "exe_path": r"c:\program files\bravesoftware\brave-browser\application\brave.exe",
+                        "exe_name": "brave.exe",
+                        "domain": "random-news-site.example",
+                        "dest_port": 443,
+                        "protocol": "TCP",
+                        "inspection_mode": "passive",
+                        "bytes_out": 500_000,
+                        "conn_increment": 5,
+                    },
+                    {
+                        "exe_path": r"c:\users\dev\app\spotify.exe",
+                        "exe_name": "spotify.exe",
+                        "domain": "apresolve.spotify.com",
+                        "dest_port": 443,
+                        "protocol": "TCP",
+                        "inspection_mode": "passive",
+                        "bytes_out": 42_000,
+                        "conn_increment": 2,
+                    },
+                ]
+            },
+        )
+        assert r_ing1.status_code == 200
+        assert len(client.get("/api/apps?hours=24&scope=apps", headers=headers).json()["apps"]) == 1
+        assert client.get("/api/apps?hours=24&scope=browsers", headers=headers).json()["apps"] == []
+
+        # 2. Turn log_browsers ON -> brave.exe appears ONLY in scope=browsers, never in Summary/Apps/Domains/Alerts
+        assert client.post("/api/settings", headers=headers, json={"log_browsers": True}).status_code == 200
+        client.post(
+            "/api/internal/ingest",
+            headers=headers,
+            json={
+                "observations": [
+                    {
+                        "exe_path": r"c:\program files\bravesoftware\brave-browser\application\brave.exe",
+                        "exe_name": "brave.exe",
+                        "domain": "random-news-site.example",
+                        "dest_port": 443,
+                        "protocol": "TCP",
+                        "inspection_mode": "passive",
+                        "bytes_out": 900_000,
+                        "conn_increment": 10,
+                    }
+                ]
+            },
+        )
+        ov_apps = client.get("/api/overview?hours=24", headers=headers).json()
+        assert ov_apps["totals"]["active_apps"] == 1
+        assert ov_apps["totals"]["bytes_out"] == 42_000
+        assert [d["domain"] for d in client.get("/api/domains?hours=24", headers=headers).json()["domains"]] == [
+            "apresolve.spotify.com"
+        ]
+        browsers = client.get("/api/apps?hours=24&scope=browsers", headers=headers).json()["apps"]
+        assert len(browsers) == 1
+        assert browsers[0]["exe_name"] == "brave.exe"
+
+        # 3. Purge browser logs removes brave.exe + its exclusive domains, keeps spotify.exe intact
+        r_purge = client.post("/api/browsers/purge", headers=headers)
+        assert r_purge.status_code == 200
+        assert r_purge.json()["apps_deleted"] == 1
+        assert client.get("/api/apps?hours=24&scope=browsers", headers=headers).json()["apps"] == []
+        assert len(client.get("/api/apps?hours=24&scope=apps", headers=headers).json()["apps"]) == 1
+
+
 def test_frontend_has_zero_external_cdn_links():
     import re
 

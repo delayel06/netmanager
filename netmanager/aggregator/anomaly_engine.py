@@ -36,6 +36,7 @@ class AnomalyEngine:
         settings = self.store.get_settings()
         spike_mult = float(settings.get("upload_spike_multiplier", 3.0))
         spike_min_bytes = int(settings.get("upload_spike_min_bytes", 5 * 1024 * 1024))
+        browser_exes = set(self.store.get_browser_exes())
         created = 0
 
         for ev in events:
@@ -45,7 +46,8 @@ class AnomalyEngine:
             domain = ev["domain"]
             bucket_start = ev["bucket_start"]
             trust_status = ev["trust_status"]
-            is_expected = trust_status == "expected"
+            is_browser = (exe_name or "").strip().lower() in browser_exes
+            is_expected = trust_status == "expected" or is_browser
 
             # 1. First-time app going online
             if ev["is_new_app"] and not is_expected:

@@ -22,6 +22,18 @@ from netmanager.config import (
 MAX_SCHEMA_KEYS_PER_BUCKET = 150
 MAX_ENDPOINTS_PER_BUCKET = 30
 
+DEFAULT_BROWSER_EXES: list[str] = [
+    "brave.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "opera.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "waterfox.exe",
+    "chromium.exe",
+]
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "retention_days": DEFAULT_RETENTION_DAYS,
     "idle_threshold_seconds": DEFAULT_IDLE_THRESHOLD_SECONDS,
@@ -31,6 +43,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ollama_enabled": False,
     "ollama_url": DEFAULT_OLLAMA_URL,
     "ollama_model": DEFAULT_OLLAMA_MODEL,
+    "log_browsers": False,
+    "browser_exes": DEFAULT_BROWSER_EXES,
 }
 
 
@@ -433,27 +447,48 @@ class RollupStore:
             return 0.0, 0
         return float(row["avg_bytes"] or 0.0), int(row["cnt"])
 
+    def get_browser_exes(self) -> list[str]:
+        raw = self.get_settings().get("browser_exes", DEFAULT_BROWSER_EXES)
+        if not isinstance(raw, list):
+            return list(DEFAULT_BROWSER_EXES)
+        return sorted({str(x).strip().lower() for x in raw if str(x).strip()})
+
+    def _app_scope_clause(self, scope: str, alias: str = "a") -> tuple[str, list[Any]]:
+        """Return (SQL condition, params) to separate installed apps from browsers."""
+        browsers = self.get_browser_exes()
+        if scope == "all" or not browsers:
+            if scope == "browsers":
+                return "1 = 0", []
+            return "1 = 1", []
+        placeholders = ",".join("?" for _ in browsers)
+        if scope == "browsers":
+            return f"LOWER({alias}.exe_name) IN ({placeholders})", list(browsers)
+        # Default "apps": exclude browser executables
+        return f"LOWER({alias}.exe_name) NOT IN ({placeholders})", list(browsers)
+
     # --- Dashboard Queries ---
 
-    def get_overview(self, since: int, until: int) -> dict[str, Any]:
+    def get_overview(self, since: int, until: int, scope: str = "apps") -> dict[str, Any]:
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
         with self._lock:
             totals = self._conn.execute(
-                """
+                f"""
                 SELECT
-                    COALESCE(SUM(bytes_out), 0) AS total_bytes_out,
-                    COALESCE(SUM(bytes_in), 0) AS total_bytes_in,
-                    COALESCE(SUM(conn_count), 0) AS total_conns,
-                    COALESCE(SUM(idle_bytes_out), 0) AS total_idle_bytes_out,
-                    COUNT(DISTINCT app_id) AS active_apps,
-                    COUNT(DISTINCT domain_id) AS unique_domains
-                FROM traffic_rollups
-                WHERE bucket_start >= ? AND bucket_start <= ?
+                    COALESCE(SUM(r.bytes_out), 0) AS total_bytes_out,
+                    COALESCE(SUM(r.bytes_in), 0) AS total_bytes_in,
+                    COALESCE(SUM(r.conn_count), 0) AS total_conns,
+                    COALESCE(SUM(r.idle_bytes_out), 0) AS total_idle_bytes_out,
+                    COUNT(DISTINCT r.app_id) AS active_apps,
+                    COUNT(DISTINCT r.domain_id) AS unique_domains
+                FROM traffic_rollups r
+                JOIN apps a ON a.id = r.app_id
+                WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
                 """,
-                (since, until),
+                (since, until, *scope_params),
             ).fetchone()
 
             top_by_volume = self._conn.execute(
-                """
+                f"""
                 SELECT
                     a.id, a.exe_name, a.exe_path,
                     SUM(r.bytes_out) AS bytes_out,
@@ -463,16 +498,16 @@ class RollupStore:
                     SUM(CASE WHEN r.inspection_mode='deep' THEN 1 ELSE 0 END) AS deep_buckets
                 FROM traffic_rollups r
                 JOIN apps a ON a.id = r.app_id
-                WHERE r.bucket_start >= ? AND r.bucket_start <= ?
+                WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
                 GROUP BY a.id
                 ORDER BY bytes_out DESC
                 LIMIT 10
                 """,
-                (since, until),
+                (since, until, *scope_params),
             ).fetchall()
 
             top_by_domains = self._conn.execute(
-                """
+                f"""
                 SELECT
                     a.id, a.exe_name, a.exe_path,
                     COUNT(DISTINCT r.domain_id) AS unique_domains,
@@ -480,41 +515,49 @@ class RollupStore:
                     SUM(r.conn_count) AS conn_count
                 FROM traffic_rollups r
                 JOIN apps a ON a.id = r.app_id
-                WHERE r.bucket_start >= ? AND r.bucket_start <= ?
+                WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
                 GROUP BY a.id
                 ORDER BY unique_domains DESC, bytes_out DESC
                 LIMIT 10
                 """,
-                (since, until),
+                (since, until, *scope_params),
             ).fetchall()
 
             timeline = self._conn.execute(
-                """
+                f"""
                 SELECT
-                    bucket_start,
-                    SUM(bytes_out) AS bytes_out,
-                    SUM(bytes_in) AS bytes_in,
-                    SUM(idle_bytes_out) AS idle_bytes_out,
-                    SUM(conn_count) AS conn_count
-                FROM traffic_rollups
-                WHERE bucket_start >= ? AND bucket_start <= ?
-                GROUP BY bucket_start
-                ORDER BY bucket_start ASC
+                    r.bucket_start,
+                    SUM(r.bytes_out) AS bytes_out,
+                    SUM(r.bytes_in) AS bytes_in,
+                    SUM(r.idle_bytes_out) AS idle_bytes_out,
+                    SUM(r.conn_count) AS conn_count
+                FROM traffic_rollups r
+                JOIN apps a ON a.id = r.app_id
+                WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
+                GROUP BY r.bucket_start
+                ORDER BY r.bucket_start ASC
                 """,
-                (since, until),
+                (since, until, *scope_params),
             ).fetchall()
 
             raw_cats_and_tags = self._conn.execute(
-                """
-                SELECT categories_json, sensitive_tags_json, inspection_mode
-                FROM traffic_rollups
-                WHERE bucket_start >= ? AND bucket_start <= ?
+                f"""
+                SELECT r.categories_json, r.sensitive_tags_json, r.inspection_mode
+                FROM traffic_rollups r
+                JOIN apps a ON a.id = r.app_id
+                WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
                 """,
-                (since, until),
+                (since, until, *scope_params),
             ).fetchall()
 
             unack_alerts = self._conn.execute(
-                "SELECT COUNT(*) AS cnt FROM alerts WHERE acknowledged=0"
+                f"""
+                SELECT COUNT(*) AS cnt
+                FROM alerts al
+                LEFT JOIN apps a ON a.id = al.app_id
+                WHERE al.acknowledged=0 AND (al.app_id IS NULL OR {scope_sql})
+                """,
+                scope_params,
             ).fetchone()["cnt"]
 
         categories: dict[str, int] = {}
@@ -533,6 +576,7 @@ class RollupStore:
 
         return {
             "window": {"since": since, "until": until},
+            "scope": scope,
             "totals": {
                 "bytes_out": int(totals["total_bytes_out"]),
                 "bytes_in": int(totals["total_bytes_in"]),
@@ -553,11 +597,14 @@ class RollupStore:
             "timeline": [dict(r) for r in timeline],
         }
 
-    def list_apps(self, since: int, until: int, search: str = "") -> list[dict[str, Any]]:
+    def list_apps(
+        self, since: int, until: int, search: str = "", scope: str = "apps"
+    ) -> list[dict[str, Any]]:
         like = f"%{search.strip().lower()}%"
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT
                     a.id, a.exe_name, a.exe_path, a.parent_exe_name,
                     a.first_seen_at, a.last_seen_at, a.is_trusted_app,
@@ -569,12 +616,12 @@ class RollupStore:
                 FROM apps a
                 LEFT JOIN traffic_rollups r
                     ON r.app_id = a.id AND r.bucket_start >= ? AND r.bucket_start <= ?
-                WHERE (LOWER(a.exe_name) LIKE ? OR LOWER(a.exe_path) LIKE ?)
+                WHERE (LOWER(a.exe_name) LIKE ? OR LOWER(a.exe_path) LIKE ?) AND {scope_sql}
                 GROUP BY a.id
                 HAVING conn_count > 0 OR a.last_seen_at >= ?
                 ORDER BY bytes_out DESC, conn_count DESC
                 """,
-                (since, until, like, like, since),
+                (since, until, like, like, *scope_params, since),
             ).fetchall()
 
             app_ids = [int(r["id"]) for r in rows]
@@ -707,11 +754,14 @@ class RollupStore:
             ],
         }
 
-    def list_domains(self, since: int, until: int, search: str = "") -> list[dict[str, Any]]:
+    def list_domains(
+        self, since: int, until: int, search: str = "", scope: str = "apps"
+    ) -> list[dict[str, Any]]:
         like = f"%{search.strip().lower()}%"
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
         with self._lock:
             rows = self._conn.execute(
-                """
+                f"""
                 SELECT
                     d.id, d.domain, d.etld_plus_one, d.is_ip_literal,
                     d.first_seen_at, d.last_seen_at,
@@ -720,18 +770,21 @@ class RollupStore:
                     COALESCE(SUM(r.conn_count), 0) AS conn_count,
                     COUNT(DISTINCT r.app_id) AS app_count
                 FROM domains d
-                LEFT JOIN traffic_rollups r
+                JOIN traffic_rollups r
                     ON r.domain_id = d.id AND r.bucket_start >= ? AND r.bucket_start <= ?
-                WHERE LOWER(d.domain) LIKE ?
+                JOIN apps a ON a.id = r.app_id
+                WHERE LOWER(d.domain) LIKE ? AND {scope_sql}
                 GROUP BY d.id
-                HAVING conn_count > 0 OR d.last_seen_at >= ?
+                HAVING conn_count > 0
                 ORDER BY bytes_out DESC, conn_count DESC
                 """,
-                (since, until, like, since),
+                (since, until, like, *scope_params),
             ).fetchall()
 
             domain_ids = [int(r["id"]) for r in rows]
-            meta_by_domain = self._aggregate_tags_by_group("domain_id", domain_ids, since, until)
+            meta_by_domain = self._aggregate_tags_by_group(
+                "domain_id", domain_ids, since, until, scope=scope
+            )
 
         result = []
         for r in rows:
@@ -838,10 +891,14 @@ class RollupStore:
         }
 
     def list_alerts(
-        self, include_acknowledged: bool = False, limit: int = 100
+        self, include_acknowledged: bool = False, limit: int = 100, scope: str = "apps"
     ) -> list[dict[str, Any]]:
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
+        conds = [f"(al.app_id IS NULL OR {scope_sql})"]
+        if not include_acknowledged:
+            conds.append("al.acknowledged = 0")
+        where_sql = "WHERE " + " AND ".join(conds)
         with self._lock:
-            where = "" if include_acknowledged else "WHERE al.acknowledged = 0"
             rows = self._conn.execute(
                 f"""
                 SELECT
@@ -854,11 +911,11 @@ class RollupStore:
                 LEFT JOIN domains d ON d.id = al.domain_id
                 LEFT JOIN app_domain_baselines b
                     ON b.app_id = al.app_id AND b.domain_id = al.domain_id
-                {where}
+                {where_sql}
                 ORDER BY al.created_at DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (*scope_params, limit),
             ).fetchall()
         return [{**dict(r), "details": json.loads(r["details_json"] or "{}")} for r in rows]
 
@@ -940,6 +997,27 @@ class RollupStore:
             self._conn.commit()
         return {"rollups_deleted": r_del, "alerts_deleted": a_del}
 
+    def purge_browser_data(self) -> dict[str, int]:
+        """Delete all recorded data for browser executables without touching installed apps."""
+        browsers = self.get_browser_exes()
+        if not browsers:
+            return {"apps_deleted": 0, "domains_cleaned": 0}
+        placeholders = ",".join("?" for _ in browsers)
+        with self._lock:
+            apps_del = self._conn.execute(
+                f"DELETE FROM apps WHERE LOWER(exe_name) IN ({placeholders})",
+                browsers,
+            ).rowcount
+            doms_del = self._conn.execute(
+                """
+                DELETE FROM domains
+                WHERE id NOT IN (SELECT DISTINCT domain_id FROM traffic_rollups)
+                  AND id NOT IN (SELECT DISTINCT domain_id FROM app_domain_baselines)
+                """
+            ).rowcount
+            self._conn.commit()
+        return {"apps_deleted": int(apps_del), "domains_cleaned": int(doms_del)}
+
     def purge_all_data(self) -> None:
         """One-click wipe of all observed traffic, apps, domains, baselines, and alerts."""
         with self._lock:
@@ -952,20 +1030,22 @@ class RollupStore:
             self._conn.execute("VACUUM")
 
     def _aggregate_tags_by_group(
-        self, col: str, ids: list[int], since: int, until: int
+        self, col: str, ids: list[int], since: int, until: int, scope: str = "all"
     ) -> dict[int, dict[str, Any]]:
         if not ids:
             return {}
         if col not in ("app_id", "domain_id"):
             raise ValueError("Invalid group column")
         placeholders = ",".join("?" for _ in ids)
+        scope_sql, scope_params = self._app_scope_clause(scope, "a")
         rows = self._conn.execute(
             f"""
-            SELECT {col} AS gid, categories_json, sensitive_tags_json, inspection_mode
-            FROM traffic_rollups
-            WHERE {col} IN ({placeholders}) AND bucket_start >= ? AND bucket_start <= ?
+            SELECT r.{col} AS gid, r.categories_json, r.sensitive_tags_json, r.inspection_mode
+            FROM traffic_rollups r
+            JOIN apps a ON a.id = r.app_id
+            WHERE r.{col} IN ({placeholders}) AND r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
             """,
-            (*ids, since, until),
+            (*ids, since, until, *scope_params),
         ).fetchall()
         out: dict[int, dict[str, Any]] = {}
         for row in rows:

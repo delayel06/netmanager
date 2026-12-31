@@ -53,6 +53,23 @@ class RollupWorker:
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_prune_at: float = 0.0
+        self._filter_cache_ts: float = 0.0
+        self._log_browsers: bool = False
+        self._browser_exes: set[str] = set()
+
+    def invalidate_filter_cache(self) -> None:
+        self._filter_cache_ts = 0.0
+
+    def _should_drop_browser(self, exe_name: str) -> bool:
+        now = time.monotonic()
+        if (now - self._filter_cache_ts) > 2.0:
+            settings = self.store.get_settings()
+            self._log_browsers = bool(settings.get("log_browsers", False))
+            self._browser_exes = set(self.store.get_browser_exes())
+            self._filter_cache_ts = now
+        if self._log_browsers:
+            return False
+        return (exe_name or "").strip().lower() in self._browser_exes
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -70,11 +87,13 @@ class RollupWorker:
         self.flush_now()
 
     def observe(self, obs: TrafficObservation) -> None:
+        exe_name = (obs.exe_name or "unknown").strip()
+        if self._should_drop_browser(exe_name):
+            return
         ts = int(obs.timestamp if obs.timestamp is not None else time.time())
         bucket_start = (ts // self.bucket_seconds) * self.bucket_seconds
         norm_domain, etld1, is_ip = normalize_domain(obs.domain)
         norm_exe = (obs.exe_path or obs.exe_name or "unknown").strip().lower()
-        exe_name = (obs.exe_name or "unknown").strip()
 
         key = (
             bucket_start,

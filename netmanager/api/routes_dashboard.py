@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from netmanager.reporting.digest import build_digest_payload
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
+ScopeType = Literal["apps", "browsers", "all"]
 
 
 def _resolve_window(hours: int, since: int | None, until: int | None) -> tuple[int, int]:
@@ -43,14 +44,17 @@ def get_overview(
     hours: int = Query(default=24, ge=1, le=2160),
     since: int | None = Query(default=None),
     until: int | None = Query(default=None),
+    scope: ScopeType = Query(default="apps"),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
     start, end = _resolve_window(hours, since, until)
-    overview = state.store.get_overview(start, end)
-    digest = build_digest_payload(state.store, start, end)
+    overview = state.store.get_overview(start, end, scope=scope)
+    digest = build_digest_payload(state.store, start, end, scope=scope)
     overview["headline"] = digest["headline"]
-    overview["alerts"] = state.store.list_alerts(include_acknowledged=False, limit=30)
+    overview["alerts"] = state.store.list_alerts(
+        include_acknowledged=False, limit=30, scope=scope
+    )
     return overview
 
 
@@ -61,13 +65,15 @@ def list_apps(
     since: int | None = Query(default=None),
     until: int | None = Query(default=None),
     search: str = Query(default=""),
+    scope: ScopeType = Query(default="apps"),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
     start, end = _resolve_window(hours, since, until)
     return {
         "window": {"since": start, "until": end},
-        "apps": state.store.list_apps(start, end, search=search),
+        "scope": scope,
+        "apps": state.store.list_apps(start, end, search=search, scope=scope),
     }
 
 
@@ -96,13 +102,15 @@ def list_domains(
     since: int | None = Query(default=None),
     until: int | None = Query(default=None),
     search: str = Query(default=""),
+    scope: ScopeType = Query(default="apps"),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
     start, end = _resolve_window(hours, since, until)
     return {
         "window": {"since": start, "until": end},
-        "domains": state.store.list_domains(start, end, search=search),
+        "scope": scope,
+        "domains": state.store.list_domains(start, end, search=search, scope=scope),
     }
 
 
@@ -129,11 +137,12 @@ def list_alerts(
     request: Request,
     include_acknowledged: bool = Query(default=False),
     limit: int = Query(default=100, ge=1, le=500),
+    scope: ScopeType = Query(default="apps"),
 ) -> dict[str, Any]:
     state = request.app.state.ctx
     state.rollup_worker.flush_now()
     return {
         "alerts": state.store.list_alerts(
-            include_acknowledged=include_acknowledged, limit=limit
+            include_acknowledged=include_acknowledged, limit=limit, scope=scope
         )
     }

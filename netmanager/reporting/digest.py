@@ -16,12 +16,14 @@ def _fmt_utc(ts: int) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def build_digest_payload(store: RollupStore, since: int, until: int) -> dict[str, Any]:
+def build_digest_payload(
+    store: RollupStore, since: int, until: int, scope: str = "apps"
+) -> dict[str, Any]:
     """Assemble a complete structured plain-English intelligence report from SQLite rollups."""
-    overview = store.get_overview(since, until)
-    apps = store.list_apps(since, until)
-    domains = store.list_domains(since, until)
-    alerts = store.list_alerts(include_acknowledged=False, limit=50)
+    overview = store.get_overview(since, until, scope=scope)
+    apps = store.list_apps(since, until, scope=scope)
+    domains = store.list_domains(since, until, scope=scope)
+    alerts = store.list_alerts(include_acknowledged=False, limit=50, scope=scope)
 
     # Enrich top 15 apps with domain/key summaries for plain-English narratives
     app_narratives: list[dict[str, Any]] = []
