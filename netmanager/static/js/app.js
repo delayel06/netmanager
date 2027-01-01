@@ -179,6 +179,7 @@ async function exitWatchMode() {
 
 function switchView(view) {
   state.activeView = view;
+  document.body.classList.toggle("wide-workspace", view === "map");
   const meta = VIEW_META[view] || VIEW_META.overview;
   document.getElementById("view-title").textContent = meta.title;
   document.getElementById("view-subtitle").textContent = meta.subtitle;

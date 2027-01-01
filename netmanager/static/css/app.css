@@ -191,11 +191,12 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 
 .sidebar-footer {
   border-block-start: 1px solid var(--border-subtle);
-  padding-block-start: var(--space-4);
+  padding-block-start: var(--space-3);
   padding-inline: var(--space-2);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  flex-shrink: 0;
 }
 
 .sidebar-meta-row {
@@ -212,16 +213,23 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 
 .sidebar-note {
   margin: var(--space-1) 0 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-muted);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 /* Main Workspace */
 .workspace {
   padding: var(--space-4) var(--space-8) var(--space-8);
-  max-width: 1240px;
+  max-width: 1600px;
   width: 100%;
+}
+
+/* Full-bleed viewport width for wide visual canvases (Visual Map tab) */
+body.wide-workspace .workspace {
+  max-width: none;
+  padding-inline: var(--space-6);
+  padding-block-end: var(--space-5);
 }
 
 /* Signature Detail: Calm Single-Line Live Protection Status Strip */
@@ -274,7 +282,7 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 
 .map-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 336px;
+  grid-template-columns: minmax(0, 1fr) 360px;
   gap: var(--space-5);
   align-items: stretch;
 }
@@ -288,7 +296,8 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 
 .mindmap-canvas {
   width: 100%;
-  height: 560px;
+  height: calc(100vh - 255px);
+  min-height: 580px;
   background: var(--canvas);
   position: relative;
   user-select: none;
@@ -317,7 +326,8 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 }
 
 .map-inspector {
-  max-height: 616px;
+  height: calc(100vh - 208px);
+  min-height: 620px;
   overflow-y: auto;
 }
 

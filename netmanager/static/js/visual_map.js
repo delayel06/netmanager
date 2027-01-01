@@ -69,8 +69,28 @@ export class MindMapController {
     this.viewportG = null;
     this.pulseLayerG = null;
     this.dragState = null;
+    this.userAdjustedCamera = false;
 
     this._initSvg();
+    this._observeResize();
+  }
+
+  _observeResize() {
+    if (typeof ResizeObserver === "undefined") return;
+    let prevW = 0;
+    let prevH = 0;
+    this._ro = new ResizeObserver((entries) => {
+      const r = entries[0]?.contentRect;
+      if (!r || r.width < 100 || r.height < 100) return;
+      if (Math.abs(r.width - prevW) > 12 || Math.abs(r.height - prevH) > 12) {
+        prevW = r.width;
+        prevH = r.height;
+        if (this.nodes.length && !this.userAdjustedCamera) {
+          this.fitToView();
+        }
+      }
+    });
+    this._ro.observe(this.container);
   }
 
   _initSvg() {
@@ -135,6 +155,7 @@ export class MindMapController {
       this.view.x = mx - (mx - this.view.x) * ratio;
       this.view.y = my - (my - this.view.y) * ratio;
       this.view.scale = nextScale;
+      this.userAdjustedCamera = true;
       this._applyTransform();
     }, { passive: false });
 
@@ -178,6 +199,7 @@ export class MindMapController {
       if (this.dragState.kind === "pan") {
         this.view.x = this.dragState.origX + dx;
         this.view.y = this.dragState.origY + dy;
+        if (this.dragState.moved) this.userAdjustedCamera = true;
         this._applyTransform();
       } else if (this.dragState.kind === "node" && this.dragState.moved) {
         const nx = this.dragState.origX + dx / this.view.scale;
@@ -250,14 +272,16 @@ export class MindMapController {
     this.pinned.clear();
     this.positions.clear();
     this.expandedCompanies.clear();
+    this.userAdjustedCamera = false;
     if (this.rawData) this._rebuildGraph({ animatePulses: false });
     this.fitToView();
   }
 
   fitToView() {
+    this.userAdjustedCamera = false;
     const rect = this.container.getBoundingClientRect();
-    const w = rect.width || 800;
-    const h = rect.height || 520;
+    const w = rect.width || 1100;
+    const h = rect.height || 660;
     if (!this.nodes.length) {
       this.view = { x: w / 2, y: h / 2, scale: 1 };
       this._applyTransform();
@@ -267,14 +291,14 @@ export class MindMapController {
     for (const n of this.nodes) {
       const p = this.positions.get(n.id);
       if (!p) continue;
-      minX = Math.min(minX, p.x - 80);
-      maxX = Math.max(maxX, p.x + 80);
-      minY = Math.min(minY, p.y - 45);
-      maxY = Math.max(maxY, p.y + 45);
+      minX = Math.min(minX, p.x - 110);
+      maxX = Math.max(maxX, p.x + 110);
+      minY = Math.min(minY, p.y - 55);
+      maxY = Math.max(maxY, p.y + 68);
     }
-    const bw = Math.max(120, maxX - minX);
-    const bh = Math.max(120, maxY - minY);
-    const scale = clamp(Math.min((w - 48) / bw, (h - 48) / bh), 0.35, 1.35);
+    const bw = Math.max(160, maxX - minX);
+    const bh = Math.max(160, maxY - minY);
+    const scale = clamp(Math.min((w - 40) / bw, (h - 40) / bh), 0.25, 1.45);
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     this.view = {
@@ -303,8 +327,8 @@ export class MindMapController {
     }
 
     this._rebuildGraph({ animatePulses: isWatchMode, pulseEdgeIds: newlyActiveEdges });
-    if (!hadData || this.positions.size <= 1) {
-      this.fitToView();
+    if (!hadData || !this.userAdjustedCamera) {
+      requestAnimationFrame(() => this.fitToView());
     }
   }
 
@@ -448,7 +472,7 @@ export class MindMapController {
     this.positions.set("pc:hub", this.pinned.get("pc:hub") || { x: 0, y: 0 });
 
     const appCount = appsList.length;
-    const appRadius = clamp(145 + appCount * 5, 160, 240);
+    const appRadius = clamp(150 + appCount * 7, 175, 290);
     const appAngles = new Map();
 
     appsList.forEach((a, i) => {
@@ -465,7 +489,9 @@ export class MindMapController {
     });
 
     // Place each company near the average angle of the apps that contact it
-    const compRadius = appRadius + clamp(160 + compsList.length * 2.5, 165, 250);
+    // Use an elliptical aspect ratio (wider horizontally) so graphs fill widescreen monitors naturally!
+    const compRadiusY = appRadius + clamp(175 + compsList.length * 4.5, 195, 340);
+    const compRadiusX = compRadiusY * 1.28;
     const compAngles = [];
     for (const c of compsList) {
       const linkedApps = appCompEdges.filter((e) => e.target === c.id).map((e) => e.source);
@@ -493,10 +519,10 @@ export class MindMapController {
       const evenAngle = (idx / Math.max(1, nComp)) * Math.PI * 2 - Math.PI / 2;
       const angle = nComp <= 4 ? item.angle : evenAngle;
       // Pull shared companies slightly inward so they stand out visually
-      const r = c.shared ? compRadius - 28 : compRadius + (idx % 2 === 0 ? 12 : -10);
+      const delta = c.shared ? -34 : (idx % 2 === 0 ? 18 : -14);
       this.positions.set(c.id, {
-        x: Math.cos(angle) * r,
-        y: Math.sin(angle) * r,
+        x: Math.cos(angle) * (compRadiusX + delta),
+        y: Math.sin(angle) * (compRadiusY + delta),
       });
     });
 
@@ -870,13 +896,13 @@ export function renderSankeySvg(container, sankey) {
     return;
   }
 
-  const width = 980;
-  const height = 460;
-  const padY = 26;
+  const width = 1220;
+  const height = 560;
+  const padY = 28;
   const colW = 14;
-  const xApp = 160;
-  const xCat = 480;
-  const xComp = 800;
+  const xApp = 210;
+  const xCat = 600;
+  const xComp = 990;
 
   // Compute node totals per column
   const appTotals = new Map();
