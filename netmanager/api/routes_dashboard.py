@@ -210,3 +210,21 @@ def list_alerts(
             include_acknowledged=include_acknowledged, limit=limit, scope=scope
         )
     }
+
+
+@router.get("/map")
+def get_visual_map(
+    request: Request,
+    hours: int = Query(default=24, ge=1, le=2160),
+    since: int | None = Query(default=None),
+    until: int | None = Query(default=None),
+    scope: ScopeType = Query(default="apps"),
+    checkpoint: bool = Query(default=False),
+) -> dict[str, Any]:
+    state = request.app.state.ctx
+    state.rollup_worker.flush_now()
+    snap = state.store.get_checkpoint() if checkpoint else None
+    start, end = _resolve_window(hours, since, until)
+    return state.store.get_visual_map(
+        start, end, scope=scope, checkpoint_snapshot=snap
+    )

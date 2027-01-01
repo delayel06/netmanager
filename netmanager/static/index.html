@@ -49,6 +49,13 @@
           </span>
           <span id="nav-alert-badge" class="count-pill count-warn hidden">0</span>
         </button>
+        <button class="nav-item" data-view="map">
+          <span class="nav-item-main">
+            <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2"/><circle cx="3" cy="4" r="1.5"/><circle cx="13" cy="4" r="1.5"/><circle cx="13" cy="12" r="1.5"/><path d="M4.2 5 6.4 6.8M11.8 5 9.6 6.8M11.8 11 9.6 9.2"/></svg>
+            <span>Visual Map</span>
+          </span>
+          <span id="nav-shared-count" class="nav-count"></span>
+        </button>
         <button class="nav-item" data-view="apps">
           <span class="nav-item-main">
             <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg>
@@ -231,6 +238,81 @@
           </div>
           <div id="ai-preview-box" class="code-preview hidden"></div>
           <div id="ollama-output" class="ai-output hidden"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 1B: VISUAL MAP (MIND MAP + SANKEY FLOW + ACTIVITY HEATMAP) -->
+      <section id="view-map" class="view">
+        <div class="section-card map-toolbar-card">
+          <div class="map-toolbar">
+            <div class="segmented" role="group" aria-label="Visual mode">
+              <button class="seg-btn active" data-map-subview="mindmap">Mind Map</button>
+              <button class="seg-btn" data-map-subview="sankey">Flow Sankey</button>
+              <button class="seg-btn" data-map-subview="heatmap">Activity Heatmap</button>
+            </div>
+
+            <div id="map-lenses-group" class="inline-actions">
+              <div class="segmented" role="group" aria-label="Map filter lens">
+                <button class="seg-btn active" data-map-lens="all">All apps</button>
+                <button class="seg-btn" data-map-lens="shared">Shared companies (2+)</button>
+                <button class="seg-btn" data-map-lens="idle">Sent while away</button>
+                <button class="seg-btn" data-map-lens="sensitive">New / Sensitive</button>
+              </div>
+              <label class="checkbox-field meta">
+                <input id="map-hide-expected" type="checkbox" />
+                <span>Hide expected</span>
+              </label>
+            </div>
+
+            <div id="map-canvas-actions" class="inline-actions">
+              <button id="btn-map-fit" class="btn btn-xs btn-secondary">Fit view</button>
+              <button id="btn-map-reset" class="btn btn-xs btn-secondary">Reset layout</button>
+              <button id="btn-map-export-svg" class="btn btn-xs btn-secondary">Export SVG</button>
+              <button id="btn-map-export-png" class="btn btn-xs btn-secondary">Export PNG</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Subview 1: Interactive Mind Map + Click Inspector Drawer -->
+        <div id="map-stage-mindmap" class="map-layout">
+          <div class="section-card map-canvas-card">
+            <div id="mindmap-canvas" class="mindmap-canvas"></div>
+            <div class="map-legend">
+              <span class="strip-item"><span class="dot dot-info"></span> App</span>
+              <span class="strip-item"><span class="dot dot-shared"></span> Shared company (number = apps)</span>
+              <span class="strip-item"><span class="dot dot-warn"></span> Sent while away</span>
+              <span class="strip-item"><span class="dot dot-high"></span> Sensitive signal</span>
+              <span class="strip-item"><span class="dot dot-good"></span> Expected</span>
+              <span class="meta">Scroll to zoom · drag nodes to pin · click to inspect · double-click company to expand subdomains</span>
+            </div>
+          </div>
+          <aside id="map-inspector" class="section-card map-inspector">
+            <div id="map-inspector-body" class="empty-state">
+              Click any app or company node on the map to focus its connections, inspect subdomains and JSON field names, or mark pairs as expected.
+            </div>
+          </aside>
+        </div>
+
+        <!-- Subview 2: Outbound Flow Sankey -->
+        <div id="map-stage-sankey" class="section-card hidden">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Outbound Data Flow (Apps → Data Type → Companies)</h2>
+              <p class="meta">Ribbon thickness shows proportional bytes sent. Hover any flow for exact volume.</p>
+            </div>
+          </div>
+          <div id="sankey-container" class="viz-scroll"></div>
+        </div>
+
+        <!-- Subview 3: Activity Heatmap -->
+        <div id="map-stage-heatmap" class="section-card hidden">
+          <div class="section-head">
+            <div>
+              <h2 class="section-title">Activity Heatmap (Apps × Time)</h2>
+              <p class="meta">Darker blue = more data sent in that slot. Amber outline = sent while you were away. Click an app name to inspect.</p>
+            </div>
+          </div>
+          <div id="heatmap-container" class="viz-scroll"></div>
         </div>
       </section>
 

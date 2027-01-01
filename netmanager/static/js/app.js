@@ -1,6 +1,7 @@
 // NetManager local SPA controller — calm plain-English UX, auto-discovered Local AI, strict Bearer auth.
 
 import { formatBytes, renderHorizontalBars, renderTimelineSvg } from "/static/js/charts.js";
+import { MindMapController, renderHeatmapSvg, renderSankeySvg } from "/static/js/visual_map.js";
 
 const state = {
   token: "",
@@ -18,12 +19,19 @@ const state = {
   domains: [],
   browsers: [],
   aiDiscovery: null,
+  mapSubview: "mindmap",
+  mapData: null,
+  mindMap: null,
 };
 
 const VIEW_META = {
   overview: {
     title: "Summary",
     subtitle: "Installed apps only — browsers (like Brave) stay separate so your summary stays clean.",
+  },
+  map: {
+    title: "Visual Map",
+    subtitle: "Interactive Mind Map grouped by root company, Outbound Flow Sankey, and Activity Heatmap.",
   },
   apps: {
     title: "Apps",
@@ -463,6 +471,234 @@ function renderAlerts(alerts) {
   }
 }
 
+// --- View 1B: Visual Map (Mind Map + Sankey + Heatmap) ---
+
+function ensureMindMap() {
+  if (!state.mindMap) {
+    state.mindMap = new MindMapController(document.getElementById("mindmap-canvas"), {
+      onSelectNode: renderMapInspector,
+    });
+  }
+  return state.mindMap;
+}
+
+function switchMapSubview(subview) {
+  state.mapSubview = subview;
+  document.querySelectorAll("[data-map-subview]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mapSubview === subview);
+  });
+  document.getElementById("map-stage-mindmap").classList.toggle("hidden", subview !== "mindmap");
+  document.getElementById("map-stage-sankey").classList.toggle("hidden", subview !== "sankey");
+  document.getElementById("map-stage-heatmap").classList.toggle("hidden", subview !== "heatmap");
+  document.getElementById("map-lenses-group").classList.toggle("hidden", subview !== "mindmap");
+  document.getElementById("map-canvas-actions").classList.toggle("hidden", subview !== "mindmap");
+
+  if (state.mapData) {
+    renderCurrentMapSubview();
+  }
+}
+
+function renderCurrentMapSubview() {
+  if (!state.mapData) return;
+  if (state.mapSubview === "mindmap") {
+    ensureMindMap().setData(state.mapData, { isWatchMode: state.watchMode });
+  } else if (state.mapSubview === "sankey") {
+    renderSankeySvg(document.getElementById("sankey-container"), state.mapData.sankey);
+  } else if (state.mapSubview === "heatmap") {
+    renderHeatmapSvg(document.getElementById("heatmap-container"), state.mapData.heatmap, {
+      onClickApp: (appId) => openAppDetail(appId),
+    });
+  }
+}
+
+async function loadVisualMap() {
+  const data = await api(`/api/map?${timeQuery()}`);
+  state.mapData = data;
+  const sharedCount = data.summary?.shared_companies || 0;
+  const navShared = document.getElementById("nav-shared-count");
+  if (navShared) navShared.textContent = sharedCount ? `${sharedCount} shared` : "";
+  renderCurrentMapSubview();
+}
+
+function renderMapInspector(node, linkedEdges, { expanded = false } = {}) {
+  const box = document.getElementById("map-inspector-body");
+  if (!node) {
+    box.className = "empty-state";
+    box.textContent =
+      "Click any app or company node on the map to focus its connections, inspect subdomains and JSON field names, or mark pairs as expected.";
+    return;
+  }
+  box.className = "";
+
+  if (node.kind === "hub") {
+    box.innerHTML = `
+      <h3 class="section-title">Your PC</h3>
+      <p class="meta">Center of your local outbound network map.</p>
+      <div class="rule"></div>
+      <div class="kv-table">
+        <div class="kv-row"><span class="meta">Visible apps</span><span class="tabular">${node.app_count}</span></div>
+        <div class="kv-row"><span class="meta">Root companies</span><span class="tabular">${node.company_count}</span></div>
+        <div class="kv-row"><span class="meta">Total sent out</span><span class="tabular">${formatBytes(node.bytes_out)}</span></div>
+      </div>
+    `;
+    return;
+  }
+
+  if (node.kind === "subdomain") {
+    box.innerHTML = `
+      <h3 class="section-title mono">${esc(node.label)}</h3>
+      <p class="meta">Subdomain leaf node</p>
+      <div class="rule"></div>
+      <div class="kv-table">
+        <div class="kv-row"><span class="meta">Data sent</span><span class="tabular">${formatBytes(node.bytes_out)}</span></div>
+        <div class="kv-row"><span class="meta">Connections</span><span class="tabular">${node.conn_count}</span></div>
+        <div class="kv-row"><span class="meta">Used by</span><span>${(node.apps || []).map(esc).join(", ")}</span></div>
+      </div>
+    `;
+    return;
+  }
+
+  if (node.kind === "app") {
+    const appEdges = linkedEdges
+      .filter((e) => e.kind === "app-company")
+      .sort((a, b) => b.bytes_out - a.bytes_out);
+    const cats = Object.entries(node.categories || {})
+      .map(([k, v]) => `<span class="tag-pill">${esc(k)} <span class="tabular">${v}</span></span>`)
+      .join("");
+    const sens = Object.entries(node.sensitive_tags || {})
+      .map(([k, v]) => `<span class="tag-pill tag-danger">${esc(k)} <span class="tabular">${v}</span></span>`)
+      .join("");
+
+    const rows = appEdges.map((e) => {
+      const firstSub = (e.subdomains || [])[0];
+      const trustBtn = firstSub
+        ? `<button class="btn btn-xs ${e.trust_status === "expected" ? "btn-secondary" : "btn-good"}"
+             data-map-trust-app="${node.app_id}" data-map-trust-dom="${firstSub.domain_id}"
+             data-map-trust-next="${e.trust_status === "expected" ? "unreviewed" : "expected"}">
+             ${e.trust_status === "expected" ? "Unmark" : "Expected"}
+           </button>`
+        : "";
+      const keysHtml = (e.schema_keys || []).length
+        ? `<div class="chip-group">${e.schema_keys.slice(0, 10).map((k) => `<span class="key-chip">${esc(k)}</span>`).join("")}</div>`
+        : "";
+      return `
+        <div class="detail-section-row">
+          <div class="detail-row-head">
+            <strong class="mono">${esc(e.company)}</strong>
+            <div class="inline-actions">
+              <span class="meta tabular">${formatBytes(e.bytes_out)}</span>
+              ${trustBtn}
+            </div>
+          </div>
+          <div class="meta">${(e.subdomains || []).length} subdomain(s) · ${e.conn_count} conns</div>
+          ${keysHtml}
+        </div>
+      `;
+    }).join("");
+
+    box.innerHTML = `
+      <div class="section-head">
+        <div>
+          <h3 class="section-title">${esc(node.label)}</h3>
+          <div class="meta mono">${esc(node.exe_path || "")}</div>
+          ${node.parent_exe_name ? `<div class="meta">Parent: ${esc(node.parent_exe_name)}</div>` : ""}
+        </div>
+        <button class="btn btn-xs btn-secondary" id="btn-map-open-app">Full view</button>
+      </div>
+      <div class="kv-table">
+        <div class="kv-row"><span class="meta">Sent out</span><span class="tabular">${formatBytes(node.bytes_out)}</span></div>
+        <div class="kv-row"><span class="meta">Sent while away</span><span class="tabular">${formatBytes(node.idle_bytes_out)}</span></div>
+        <div class="kv-row"><span class="meta">Companies contacted</span><span class="tabular">${appEdges.length}</span></div>
+      </div>
+      <div class="chip-group">${cats}${sens}</div>
+      <div class="rule"></div>
+      <div class="meta" style="margin-bottom:8px">Connected root companies</div>
+      ${rows || `<div class="meta">No visible connections.</div>`}
+    `;
+
+    const openBtn = box.querySelector("#btn-map-open-app");
+    if (openBtn) openBtn.addEventListener("click", () => openAppDetail(node.app_id));
+    wireMapTrustButtons(box);
+    return;
+  }
+
+  if (node.kind === "company") {
+    const compEdges = linkedEdges
+      .filter((e) => e.kind === "app-company")
+      .sort((a, b) => b.bytes_out - a.bytes_out);
+    const hasMultiSubs = (node.subdomains || []).length > 1;
+    const subRows = (node.subdomains || []).slice(0, 15).map((s) => `
+      <div class="detail-section-row">
+        <div class="detail-row-head">
+          <span class="mono" style="font-size:12px">${esc(s.domain)}</span>
+          <span class="meta tabular">${formatBytes(s.bytes_out)}</span>
+        </div>
+        <div class="meta">${(s.apps || []).map(esc).join(", ")} · ${s.conn_count} conns</div>
+      </div>
+    `).join("");
+
+    const appRows = compEdges.map((e) => {
+      const firstSub = (e.subdomains || [])[0];
+      const trustBtn = firstSub
+        ? `<button class="btn btn-xs ${e.trust_status === "expected" ? "btn-secondary" : "btn-good"}"
+             data-map-trust-app="${e.app_id}" data-map-trust-dom="${firstSub.domain_id}"
+             data-map-trust-next="${e.trust_status === "expected" ? "unreviewed" : "expected"}">
+             ${e.trust_status === "expected" ? "Unmark" : "Expected"}
+           </button>`
+        : "";
+      return `
+        <div class="kv-row" style="align-items:center">
+          <span>${esc(e.exe_name)}</span>
+          <span class="inline-actions">
+            <span class="meta tabular">${formatBytes(e.bytes_out)}</span>
+            ${trustBtn}
+          </span>
+        </div>
+      `;
+    }).join("");
+
+    box.innerHTML = `
+      <div class="section-head">
+        <div>
+          <h3 class="section-title mono">${esc(node.label)}</h3>
+          <div class="meta">${node.shared ? `Shared tracker · ${node.app_count} apps` : `${node.app_count} app`} · ${(node.inspection_modes || []).includes("deep") ? "Deep scanned" : "Encrypted / passive"}</div>
+        </div>
+      </div>
+      ${hasMultiSubs ? `<div style="margin-bottom:12px"><button id="btn-map-expand-subs" class="btn btn-xs btn-primary">${expanded ? "Collapse subdomains on map" : `Expand ${node.subdomains.length} subdomains on map`}</button></div>` : ""}
+      <div class="meta" style="margin-bottom:6px">Apps talking to ${esc(node.label)}</div>
+      <div class="kv-table">${appRows}</div>
+      <div class="rule"></div>
+      <div class="meta" style="margin-bottom:6px">Subdomains (${(node.subdomains || []).length})</div>
+      ${subRows || `<div class="meta">None</div>`}
+    `;
+
+    const expBtn = box.querySelector("#btn-map-expand-subs");
+    if (expBtn) {
+      expBtn.addEventListener("click", () => {
+        ensureMindMap().toggleExpandCompany(node.id);
+      });
+    }
+    wireMapTrustButtons(box);
+  }
+}
+
+function wireMapTrustButtons(container) {
+  container.querySelectorAll("[data-map-trust-app]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api("/api/trust", {
+        method: "POST",
+        body: JSON.stringify({
+          app_id: Number(btn.dataset.mapTrustApp),
+          domain_id: Number(btn.dataset.mapTrustDom),
+          trust_status: btn.dataset.mapTrustNext,
+        }),
+      });
+      showToast("Updated pair trust status");
+      await loadVisualMap();
+    });
+  });
+}
+
 // --- View 2: Apps ---
 
 async function loadApps() {
@@ -897,6 +1133,8 @@ async function refreshActiveView() {
       if (state.status?.settings?.ollama_enabled && !state.aiDiscovery) {
         await discoverLocalModels(state.status.settings.ollama_url, true);
       }
+    } else if (state.activeView === "map") {
+      await loadVisualMap();
     } else if (state.activeView === "apps") {
       await loadApps();
     } else if (state.activeView === "domains") {
@@ -952,6 +1190,40 @@ function wireEvents() {
       document.querySelectorAll("[data-app-metric]").forEach((b) => b.classList.toggle("active", b === btn));
       renderTopAppsChart();
     });
+  });
+
+  document.querySelectorAll("[data-map-subview]").forEach((btn) => {
+    btn.addEventListener("click", () => switchMapSubview(btn.dataset.mapSubview));
+  });
+
+  document.querySelectorAll("[data-map-lens]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const lens = btn.dataset.mapLens;
+      document.querySelectorAll("[data-map-lens]").forEach((b) => b.classList.toggle("active", b === btn));
+      ensureMindMap().setFilters({ lens });
+    });
+  });
+
+  document.getElementById("map-hide-expected").addEventListener("change", (e) => {
+    ensureMindMap().setFilters({ hideExpected: e.target.checked });
+  });
+
+  document.getElementById("btn-map-fit").addEventListener("click", () => ensureMindMap().fitToView());
+  document.getElementById("btn-map-reset").addEventListener("click", () => ensureMindMap().resetLayout());
+  document.getElementById("btn-map-export-svg").addEventListener("click", () => {
+    const svgStr = ensureMindMap().exportSvgString();
+    const blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "netmanager_mindmap.svg";
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("Exported Mind Map as SVG");
+  });
+  document.getElementById("btn-map-export-png").addEventListener("click", () => {
+    ensureMindMap().exportPng("netmanager_mindmap.png");
+    showToast("Exported Mind Map as PNG");
   });
 
   document.getElementById("btn-refresh").addEventListener("click", refreshActiveView);
@@ -1097,6 +1369,7 @@ if (!state.token) {
     // Live 3-second refresh while "Watch from now" is active; calm 15-second refresh otherwise
     if (state.watchMode) {
       if (state.activeView === "overview") loadOverview().catch(() => {});
+      else if (state.activeView === "map") loadVisualMap().catch(() => {});
       else if (state.activeView === "apps") loadApps().catch(() => {});
       else if (state.activeView === "domains") loadDomains().catch(() => {});
       else if (state.activeView === "browsers") loadBrowsers().catch(() => {});

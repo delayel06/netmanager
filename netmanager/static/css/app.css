@@ -260,6 +260,71 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 .dot-warn { background: var(--warn); }
 .dot-high { background: var(--danger); }
 .dot-info { background: var(--accent); }
+.dot-shared { background: #818cf8; }
+
+/* Visual Map Tab (Mind Map, Sankey, Heatmap) */
+.map-toolbar-card { padding: var(--space-3) var(--space-4); }
+.map-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.map-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: var(--space-5);
+  align-items: stretch;
+}
+
+.map-canvas-card {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.mindmap-canvas {
+  width: 100%;
+  height: 560px;
+  background: var(--canvas);
+  position: relative;
+  user-select: none;
+}
+
+.map-svg { cursor: grab; display: block; }
+.map-svg.panning { cursor: grabbing; }
+
+.map-node { cursor: pointer; transition: opacity var(--dur-mid) var(--ease-out); }
+.map-node.dimmed { opacity: 0.16; }
+.map-node.selected circle { stroke-width: 2.8; }
+
+.map-edge { transition: opacity var(--dur-mid) var(--ease-out); }
+.map-edge.dimmed { opacity: 0.08; }
+.map-edge.highlighted { opacity: 0.95; }
+
+.map-legend {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border-block-start: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.map-inspector {
+  max-height: 616px;
+  overflow-y: auto;
+}
+
+.viz-scroll { overflow-x: auto; padding-block: var(--space-2); }
+.sankey-ribbon { transition: opacity var(--dur-fast) var(--ease-out); }
+.sankey-ribbon:hover { opacity: 0.85; }
+.heatmap-app-label:hover { fill: var(--accent); }
 
 /* Page Header */
 .page-header {
@@ -766,7 +831,7 @@ code, pre, .mono { font-family: var(--font-mono); font-size: 12.5px; }
 @media (max-width: 1080px) {
   .workspace { padding: var(--space-4) var(--space-5) var(--space-8); }
   .ledger-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .asymmetric-grid, .two-col-grid, .master-detail, .explainer-grid { grid-template-columns: 1fr; }
+  .asymmetric-grid, .two-col-grid, .master-detail, .explainer-grid, .map-layout { grid-template-columns: 1fr; }
   .ledger-cell { border-inline-end: none; padding-inline-end: 0; }
 }
 

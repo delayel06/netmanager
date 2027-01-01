@@ -1519,6 +1519,442 @@ class RollupStore:
             "apps": deltas,
         }
 
+    # --- Visual Map (Mind Map + Sankey + Activity Heatmap) ---
+
+    def get_visual_map(
+        self,
+        since: int,
+        until: int,
+        *,
+        scope: str = "apps",
+        checkpoint_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Return structured graph (PC -> Apps -> eTLD+1 Companies), Sankey flows, and Activity Heatmap."""
+        if checkpoint_snapshot is not None:
+            pair_rows = self._compute_checkpoint_deltas(checkpoint_snapshot, scope=scope)
+            marked_at = int(checkpoint_snapshot["marked_at"])
+            bucket_floor = (marked_at // 900) * 900
+            base_buckets = checkpoint_snapshot.get("buckets") or {}
+            scope_sql, scope_params = self._app_scope_clause(scope, "a")
+            with self._lock:
+                hm_raw = self._conn.execute(
+                    f"""
+                    SELECT r.bucket_start, r.app_id, a.exe_name,
+                           COALESCE(SUM(r.bytes_out), 0) AS bytes_out,
+                           COALESCE(SUM(r.idle_bytes_out), 0) AS idle_bytes_out,
+                           COALESCE(SUM(r.conn_count), 0) AS conn_count
+                    FROM traffic_rollups r
+                    JOIN apps a ON a.id = r.app_id
+                    WHERE r.bucket_start >= ? AND {scope_sql}
+                    GROUP BY r.bucket_start, r.app_id
+                    ORDER BY r.bucket_start ASC
+                    """,
+                    (bucket_floor, *scope_params),
+                ).fetchall()
+            hm_records = []
+            for r in hm_raw:
+                bs, aid = int(r["bucket_start"]), int(r["app_id"])
+                base = base_buckets.get(f"{bs}:{aid}", {})
+                bo = max(0, int(r["bytes_out"]) - int(base.get("bytes_out", 0)))
+                io = max(0, int(r["idle_bytes_out"]) - int(base.get("idle_bytes_out", 0)))
+                cc = max(0, int(r["conn_count"]) - int(base.get("conn_count", 0)))
+                if bo > 0 or cc > 0:
+                    hm_records.append(
+                        {
+                            "bucket_start": bs,
+                            "app_id": aid,
+                            "exe_name": r["exe_name"],
+                            "bytes_out": bo,
+                            "idle_bytes_out": io,
+                            "conn_count": cc,
+                        }
+                    )
+        else:
+            scope_sql, scope_params = self._app_scope_clause(scope, "a")
+            with self._lock:
+                raw = self._conn.execute(
+                    f"""
+                    SELECT
+                        a.id AS app_id, a.exe_name, a.exe_path, a.parent_exe_name,
+                        d.id AS domain_id, d.domain, d.etld_plus_one, d.is_ip_literal,
+                        COALESCE(b.trust_status, 'unreviewed') AS trust_status,
+                        r.inspection_mode,
+                        r.conn_count, r.bytes_out, r.bytes_in, r.idle_bytes_out,
+                        r.categories_json, r.schema_keys_json, r.sensitive_tags_json
+                    FROM traffic_rollups r
+                    JOIN apps a ON a.id = r.app_id
+                    JOIN domains d ON d.id = r.domain_id
+                    LEFT JOIN app_domain_baselines b
+                        ON b.app_id = r.app_id AND b.domain_id = r.domain_id
+                    WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
+                    """,
+                    (since, until, *scope_params),
+                ).fetchall()
+
+                hm_raw = self._conn.execute(
+                    f"""
+                    SELECT r.bucket_start, r.app_id, a.exe_name,
+                           COALESCE(SUM(r.bytes_out), 0) AS bytes_out,
+                           COALESCE(SUM(r.idle_bytes_out), 0) AS idle_bytes_out,
+                           COALESCE(SUM(r.conn_count), 0) AS conn_count
+                    FROM traffic_rollups r
+                    JOIN apps a ON a.id = r.app_id
+                    WHERE r.bucket_start >= ? AND r.bucket_start <= ? AND {scope_sql}
+                    GROUP BY r.bucket_start, r.app_id
+                    ORDER BY r.bucket_start ASC
+                    """,
+                    (since, until, *scope_params),
+                ).fetchall()
+
+            # Aggregate raw rows per (app_id, domain_id)
+            by_pair: dict[tuple[int, int], dict[str, Any]] = {}
+            for r in raw:
+                k = (int(r["app_id"]), int(r["domain_id"]))
+                entry = by_pair.setdefault(
+                    k,
+                    {
+                        "app_id": int(r["app_id"]),
+                        "exe_name": r["exe_name"],
+                        "exe_path": r["exe_path"],
+                        "parent_exe_name": r["parent_exe_name"],
+                        "domain_id": int(r["domain_id"]),
+                        "domain": r["domain"],
+                        "etld_plus_one": r["etld_plus_one"] or r["domain"],
+                        "is_ip_literal": bool(r["is_ip_literal"]),
+                        "trust_status": r["trust_status"],
+                        "bytes_out": 0,
+                        "bytes_in": 0,
+                        "conn_count": 0,
+                        "idle_bytes_out": 0,
+                        "inspection_modes": set(),
+                        "categories": {},
+                        "schema_keys": set(),
+                        "sensitive_tags": {},
+                    },
+                )
+                entry["bytes_out"] += int(r["bytes_out"])
+                entry["bytes_in"] += int(r["bytes_in"])
+                entry["conn_count"] += int(r["conn_count"])
+                entry["idle_bytes_out"] += int(r["idle_bytes_out"])
+                entry["inspection_modes"].add(r["inspection_mode"])
+                for ck, cv in json.loads(r["categories_json"] or "{}").items():
+                    entry["categories"][ck] = entry["categories"].get(ck, 0) + int(cv)
+                for sk, sv in json.loads(r["sensitive_tags_json"] or "{}").items():
+                    entry["sensitive_tags"][sk] = entry["sensitive_tags"].get(sk, 0) + int(sv)
+                for key in json.loads(r["schema_keys_json"] or "[]"):
+                    if len(entry["schema_keys"]) < 100:
+                        entry["schema_keys"].add(key)
+
+            pair_rows = []
+            for e in by_pair.values():
+                e["inspection_modes"] = sorted(e["inspection_modes"])
+                e["schema_keys"] = sorted(e["schema_keys"])
+                pair_rows.append(e)
+
+            hm_records = [dict(r) for r in hm_raw]
+
+        # Build Mind Map grouped by root company (eTLD+1)
+        apps_map: dict[int, dict[str, Any]] = {}
+        companies_map: dict[str, dict[str, Any]] = {}
+        edges_map: dict[tuple[int, str], dict[str, Any]] = {}
+
+        # Sankey accumulators (bytes weighted)
+        app_to_cat: dict[tuple[str, str], int] = {}
+        cat_to_company: dict[tuple[str, str], int] = {}
+
+        for p in pair_rows:
+            aid = int(p["app_id"])
+            comp = (p.get("etld_plus_one") or p["domain"]).strip().lower()
+            bout = int(p["bytes_out"])
+            bin_ = int(p["bytes_in"])
+            conns = int(p["conn_count"])
+            idle_out = int(p["idle_bytes_out"])
+            cats = p.get("categories") or {}
+            sens = p.get("sensitive_tags") or {}
+            keys = p.get("schema_keys") or []
+            modes = p.get("inspection_modes") or []
+
+            # App node
+            app_node = apps_map.setdefault(
+                aid,
+                {
+                    "id": f"app:{aid}",
+                    "app_id": aid,
+                    "kind": "app",
+                    "label": p["exe_name"],
+                    "exe_path": p["exe_path"],
+                    "parent_exe_name": p.get("parent_exe_name", ""),
+                    "bytes_out": 0,
+                    "bytes_in": 0,
+                    "conn_count": 0,
+                    "idle_bytes_out": 0,
+                    "companies": set(),
+                    "categories": {},
+                    "sensitive_tags": {},
+                    "has_unreviewed": False,
+                },
+            )
+            app_node["bytes_out"] += bout
+            app_node["bytes_in"] += bin_
+            app_node["conn_count"] += conns
+            app_node["idle_bytes_out"] += idle_out
+            app_node["companies"].add(comp)
+            if p.get("trust_status", "unreviewed") != "expected":
+                app_node["has_unreviewed"] = True
+            for ck, cv in cats.items():
+                app_node["categories"][ck] = app_node["categories"].get(ck, 0) + int(cv)
+            for sk, sv in sens.items():
+                app_node["sensitive_tags"][sk] = app_node["sensitive_tags"].get(sk, 0) + int(sv)
+
+            # Company (eTLD+1) node
+            comp_node = companies_map.setdefault(
+                comp,
+                {
+                    "id": f"company:{comp}",
+                    "company": comp,
+                    "kind": "company",
+                    "label": comp,
+                    "is_ip_literal": bool(p.get("is_ip_literal", False)),
+                    "bytes_out": 0,
+                    "bytes_in": 0,
+                    "conn_count": 0,
+                    "idle_bytes_out": 0,
+                    "app_ids": set(),
+                    "subdomains": {},
+                    "inspection_modes": set(),
+                    "categories": {},
+                    "sensitive_tags": {},
+                    "has_unreviewed": False,
+                },
+            )
+            comp_node["bytes_out"] += bout
+            comp_node["bytes_in"] += bin_
+            comp_node["conn_count"] += conns
+            comp_node["idle_bytes_out"] += idle_out
+            comp_node["app_ids"].add(aid)
+            comp_node["inspection_modes"].update(modes)
+            if p.get("trust_status", "unreviewed") != "expected":
+                comp_node["has_unreviewed"] = True
+            for ck, cv in cats.items():
+                comp_node["categories"][ck] = comp_node["categories"].get(ck, 0) + int(cv)
+            for sk, sv in sens.items():
+                comp_node["sensitive_tags"][sk] = comp_node["sensitive_tags"].get(sk, 0) + int(sv)
+
+            sub_entry = comp_node["subdomains"].setdefault(
+                p["domain"],
+                {
+                    "domain_id": int(p["domain_id"]),
+                    "domain": p["domain"],
+                    "bytes_out": 0,
+                    "conn_count": 0,
+                    "apps": set(),
+                },
+            )
+            sub_entry["bytes_out"] += bout
+            sub_entry["conn_count"] += conns
+            sub_entry["apps"].add(p["exe_name"])
+
+            # Edge: App -> Company
+            edge = edges_map.setdefault(
+                (aid, comp),
+                {
+                    "id": f"edge:{aid}:{comp}",
+                    "source": f"app:{aid}",
+                    "target": f"company:{comp}",
+                    "app_id": aid,
+                    "exe_name": p["exe_name"],
+                    "company": comp,
+                    "bytes_out": 0,
+                    "bytes_in": 0,
+                    "conn_count": 0,
+                    "idle_bytes_out": 0,
+                    "trust_status": "expected",
+                    "categories": {},
+                    "sensitive_tags": {},
+                    "schema_keys": set(),
+                    "inspection_modes": set(),
+                    "subdomains": [],
+                },
+            )
+            edge["bytes_out"] += bout
+            edge["bytes_in"] += bin_
+            edge["conn_count"] += conns
+            edge["idle_bytes_out"] += idle_out
+            if p.get("trust_status", "unreviewed") != "expected":
+                edge["trust_status"] = p.get("trust_status", "unreviewed")
+            edge["inspection_modes"].update(modes)
+            for ck, cv in cats.items():
+                edge["categories"][ck] = edge["categories"].get(ck, 0) + int(cv)
+            for sk, sv in sens.items():
+                edge["sensitive_tags"][sk] = edge["sensitive_tags"].get(sk, 0) + int(sv)
+            for key in keys:
+                if len(edge["schema_keys"]) < 80:
+                    edge["schema_keys"].add(key)
+            edge["subdomains"].append(
+                {
+                    "domain_id": int(p["domain_id"]),
+                    "domain": p["domain"],
+                    "bytes_out": bout,
+                    "conn_count": conns,
+                    "trust_status": p.get("trust_status", "unreviewed"),
+                    "schema_keys": keys[:30],
+                }
+            )
+
+            # Sankey weight: allocate edge bytes (or minimal connection weight if bytes==0) to primary category
+            weight = bout if bout > 0 else max(1, conns * 512)
+            primary_cat = (
+                max(cats.items(), key=lambda kv: kv[1])[0]
+                if cats
+                else "Encrypted (Opaque/Uninspected)"
+            )
+            app_to_cat[(p["exe_name"], primary_cat)] = (
+                app_to_cat.get((p["exe_name"], primary_cat), 0) + weight
+            )
+            cat_to_company[(primary_cat, comp)] = (
+                cat_to_company.get((primary_cat, comp), 0) + weight
+            )
+
+        # Finalize app nodes (cap to top 24 apps by outbound bytes to keep graph clean)
+        app_nodes_sorted = sorted(
+            apps_map.values(), key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True
+        )[:24]
+        kept_app_ids = {a["app_id"] for a in app_nodes_sorted}
+        for a in app_nodes_sorted:
+            a["company_count"] = len(a.pop("companies"))
+            a["has_sensitive"] = bool(a["sensitive_tags"])
+
+        # Finalize edges & company nodes connected to kept apps (cap companies to top 40)
+        raw_edges = [e for (aid, _c), e in edges_map.items() if aid in kept_app_ids]
+        kept_companies = sorted(
+            [c for c in companies_map.values() if c["app_ids"] & kept_app_ids],
+            key=lambda x: (len(x["app_ids"] & kept_app_ids) >= 2, x["bytes_out"], x["conn_count"]),
+            reverse=True,
+        )[:40]
+        kept_comp_names = {c["company"] for c in kept_companies}
+
+        final_companies = []
+        for c in kept_companies:
+            linked_apps = c.pop("app_ids") & kept_app_ids
+            subs_list = []
+            for s in c.pop("subdomains").values():
+                s["apps"] = sorted(s["apps"])
+                subs_list.append(s)
+            subs_list.sort(key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True)
+            c["app_count"] = len(linked_apps)
+            c["shared"] = len(linked_apps) >= 2
+            c["inspection_modes"] = sorted(c["inspection_modes"])
+            c["subdomains"] = subs_list[:25]
+            c["has_sensitive"] = bool(c["sensitive_tags"])
+            final_companies.append(c)
+
+        final_edges = []
+        for e in raw_edges:
+            if e["company"] not in kept_comp_names:
+                continue
+            e["schema_keys"] = sorted(e["schema_keys"])
+            e["inspection_modes"] = sorted(e["inspection_modes"])
+            e["subdomains"].sort(key=lambda x: (x["bytes_out"], x["conn_count"]), reverse=True)
+            e["has_sensitive"] = bool(e["sensitive_tags"])
+            final_edges.append(e)
+
+        # Build compact Sankey (top 10 apps, all active categories, top 12 companies)
+        top_sankey_apps = [a["label"] for a in app_nodes_sorted[:10]]
+        top_sankey_app_set = set(top_sankey_apps)
+        sankey_app_cat = [
+            {"source": a, "target": c, "value": v}
+            for (a, c), v in sorted(app_to_cat.items(), key=lambda kv: kv[1], reverse=True)
+            if a in top_sankey_app_set
+        ]
+        active_cats = list(dict.fromkeys(x["target"] for x in sankey_app_cat))
+        comp_totals: dict[str, int] = {}
+        for (_c, comp), v in cat_to_company.items():
+            comp_totals[comp] = comp_totals.get(comp, 0) + v
+        top_sankey_comps = [
+            k for k, _ in sorted(comp_totals.items(), key=lambda kv: kv[1], reverse=True)[:12]
+        ]
+        top_sankey_comp_set = set(top_sankey_comps)
+        sankey_cat_comp = [
+            {"source": c, "target": comp, "value": v}
+            for (c, comp), v in sorted(cat_to_company.items(), key=lambda kv: kv[1], reverse=True)
+            if c in active_cats and comp in top_sankey_comp_set
+        ]
+
+        # Build Activity Heatmap (coalesce into <= 32 time slots for clean readability)
+        all_buckets = sorted({int(r["bucket_start"]) for r in hm_records})
+        if len(all_buckets) > 32:
+            # Coalesce into hourly (3600s) buckets when span is wide
+            slot_size = 3600
+        else:
+            slot_size = 900
+
+        slot_set: set[int] = set()
+        hm_by_app: dict[int, dict[str, Any]] = {}
+        for r in hm_records:
+            aid = int(r["app_id"])
+            if aid not in kept_app_ids:
+                continue
+            slot = (int(r["bucket_start"]) // slot_size) * slot_size
+            slot_set.add(slot)
+            row = hm_by_app.setdefault(
+                aid, {"app_id": aid, "exe_name": r["exe_name"], "total_bytes_out": 0, "cells": {}}
+            )
+            cell = row["cells"].setdefault(
+                slot, {"bucket_start": slot, "bytes_out": 0, "idle_bytes_out": 0, "conn_count": 0}
+            )
+            cell["bytes_out"] += int(r["bytes_out"])
+            cell["idle_bytes_out"] += int(r["idle_bytes_out"])
+            cell["conn_count"] += int(r["conn_count"])
+            row["total_bytes_out"] += int(r["bytes_out"])
+
+        sorted_slots = sorted(slot_set)[-32:]
+        hm_rows = []
+        for row in sorted(hm_by_app.values(), key=lambda x: x["total_bytes_out"], reverse=True)[:16]:
+            cells_dict = row["cells"]
+            hm_rows.append(
+                {
+                    "app_id": row["app_id"],
+                    "exe_name": row["exe_name"],
+                    "total_bytes_out": row["total_bytes_out"],
+                    "cells": [
+                        cells_dict.get(
+                            s, {"bucket_start": s, "bytes_out": 0, "idle_bytes_out": 0, "conn_count": 0}
+                        )
+                        for s in sorted_slots
+                    ],
+                }
+            )
+
+        return {
+            "window": {
+                "since": int(checkpoint_snapshot["marked_at"]) if checkpoint_snapshot else since,
+                "until": int(time.time()) if checkpoint_snapshot else until,
+            },
+            "scope": scope,
+            "checkpoint_active": checkpoint_snapshot is not None,
+            "summary": {
+                "apps": len(app_nodes_sorted),
+                "companies": len(final_companies),
+                "shared_companies": sum(1 for c in final_companies if c["shared"]),
+                "edges": len(final_edges),
+            },
+            "apps": app_nodes_sorted,
+            "companies": final_companies,
+            "edges": final_edges,
+            "sankey": {
+                "apps": top_sankey_apps,
+                "categories": active_cats,
+                "companies": top_sankey_comps,
+                "app_to_cat": sankey_app_cat,
+                "cat_to_company": sankey_cat_comp,
+            },
+            "heatmap": {
+                "slot_seconds": slot_size,
+                "slots": sorted_slots,
+                "rows": hm_rows,
+            },
+        }
+
     def _aggregate_tags_by_group(
         self, col: str, ids: list[int], since: int, until: int, scope: str = "all"
     ) -> dict[int, dict[str, Any]]:
